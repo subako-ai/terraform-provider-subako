@@ -101,6 +101,59 @@ func defaultPolicyAttribute(applies string) schema.StringAttribute {
 	}
 }
 
+var (
+	eventRuleType = types.ObjectType{AttrTypes: map[string]attr.Type{
+		"name":   types.StringType,
+		"policy": types.StringType,
+	}}
+	eventPolicyType = types.ObjectType{AttrTypes: map[string]attr.Type{
+		"default_policy": types.StringType,
+		"events":         types.ListType{ElemType: eventRuleType},
+	}}
+)
+
+// noEvents is an MCP grant's event policy left out: every event is denied.
+var noEvents = types.ObjectValueMust(eventPolicyType.AttrTypes, map[string]attr.Value{
+	"default_policy": types.StringValue(client.PolicyDeny),
+	"events":         types.ListValueMust(eventRuleType, []attr.Value{}),
+})
+
+// eventPolicyAttribute is an MCP grant's `EventPolicyBody`, read the way the
+// grant's tool policy is.
+func eventPolicyAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional: true,
+		Computed: true,
+		Description: "Which of the server's events a session may subscribe to, where the agent holds " +
+			"`builtin.events`. Left unset, every event is denied.",
+		Default: objectdefault.StaticValue(noEvents),
+		Attributes: map[string]schema.Attribute{
+			"default_policy": schema.StringAttribute{
+				Required: true,
+				Description: "Applies to every event `events` does not name, including one the server adds " +
+					"after this version is published.",
+				Validators: oneOf(client.PolicyActions),
+			},
+			"events": schema.ListNestedAttribute{
+				Optional:    true,
+				Computed:    true,
+				Description: "Per-event policies. An event not named here takes `default_policy`.",
+				Default:     emptyList(eventRuleType),
+				NestedObject: schema.NestedAttributeObject{
+					Attributes: map[string]schema.Attribute{
+						"name": schema.StringAttribute{
+							Required:    true,
+							Description: "The event's name, exactly as the server reports it.",
+							Validators:  []validator.String{charsBetween(1, 200)},
+						},
+						"policy": schema.StringAttribute{Required: true, Validators: oneOf(client.PolicyActions)},
+					},
+				},
+			},
+		},
+	}
+}
+
 // emptyList is an optional list's default: left out, a grant list is empty.
 func emptyList(elem attr.Type) defaults.List {
 	return listdefault.StaticValue(types.ListValueMust(elem, []attr.Value{}))
@@ -186,7 +239,7 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
 		Optional:    true,
 		Computed:    true,
-		Description: "MCP servers the agent may reach, each under a tool policy.",
+		Description: "MCP servers the agent may reach, each under a tool policy and an event policy.",
 		Default:     emptyList(mcpServerType),
 		NestedObject: schema.NestedAttributeObject{
 			Attributes: map[string]schema.Attribute{
@@ -198,6 +251,7 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 				"url":            schema.StringAttribute{Required: true},
 				"default_policy": defaultPolicyAttribute("the server adds after this version is published"),
 				"tools":          toolsAttribute(),
+				"events":         eventPolicyAttribute(),
 			},
 		},
 	}
@@ -208,6 +262,7 @@ var mcpServerType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"url":            types.StringType,
 	"default_policy": types.StringType,
 	"tools":          types.ListType{ElemType: toolRuleType},
+	"events":         eventPolicyType,
 }}
 
 func skillsAttribute() schema.ListNestedAttribute {
@@ -457,6 +512,7 @@ var (
 		"ask_user": types.ObjectType{AttrTypes: map[string]attr.Type{
 			"widgets": types.ListType{ElemType: widgetType},
 		}},
+		"events": emptyObjectType,
 	}}
 )
 
@@ -468,6 +524,7 @@ func builtinAttribute() schema.SingleNestedAttribute {
 		Default: objectdefault.StaticValue(types.ObjectValueMust(builtinType.AttrTypes, map[string]attr.Value{
 			"session_display_name": types.StringValue(client.DisplayNameNever),
 			"ask_user":             types.ObjectNull(builtinType.AttrTypes["ask_user"].(types.ObjectType).AttrTypes),
+			"events":               types.ObjectNull(emptyObjectType.AttrTypes),
 		})),
 		Attributes: map[string]schema.Attribute{
 			"session_display_name": schema.StringAttribute{
@@ -477,6 +534,13 @@ func builtinAttribute() schema.SingleNestedAttribute {
 					"has no name), or `until_user_edits`.",
 				Default:    stringdefault.StaticString(client.DisplayNameNever),
 				Validators: oneOf(client.DisplayNameWhens),
+			},
+			"events": schema.SingleNestedAttribute{
+				Optional: true,
+				Description: "Lets the agent subscribe its session to the events its MCP servers offer, each " +
+					"under that server's `events` policy. It has no settings: `{}` turns it on. Left unset, " +
+					"the agent cannot subscribe.",
+				Attributes: map[string]schema.Attribute{},
 			},
 			"ask_user": schema.SingleNestedAttribute{
 				Optional: true,

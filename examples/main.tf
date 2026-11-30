@@ -90,6 +90,10 @@ resource "subako_agent" "release" {
       { name = "merge_pull_request", policy = "require_approval" },
       { name = "delete_repository", policy = "deny" },
     ]
+    events = {
+      default_policy = "deny"
+      events         = [{ name = "push", policy = "allow" }]
+    }
   }]
 
   skills = [{
@@ -110,6 +114,7 @@ resource "subako_agent" "release" {
   builtin = {
     session_display_name = "until_user_edits"
     ask_user             = { widgets = [{ select = {} }, { confirm = {} }] }
+    events               = {}
   }
 
   allowed_origins = ["https://release.example.com"]

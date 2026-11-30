@@ -19,7 +19,13 @@ const versionConfig = `{
 		"format": "anthropic", "model": "claude-sonnet-5", "max_tokens": 8192, "context_window": 1000000,
 		"image_input": "unsupported", "thinking": {"type": "enabled", "budget_tokens": 1024}, "effort": "high"
 	},
-	"mcp": [{"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}]}],
+	"mcp": [{
+		"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}],
+		"events": {"default_policy": "require_approval", "events": [
+			{"name": "push", "policy": "allow"},
+			{"name": "issue.opened", "policy": "deny"}
+		]}
+	}],
 	"skills": [{"name": "docs", "skill_id": "sk", "version": {"type": "pinned", "number": 2}}],
 	"sandboxes": [{
 		"name": "build", "environment": {"type": "platform", "release": "2026"}, "network": {"type": "none"},
@@ -43,7 +49,8 @@ const versionConfig = `{
 		"ask_user": {"widgets": [
 			{"type": "select"},
 			{"type": "custom", "id": "date", "description": "Pick a date.", "props": {"type": "object"}, "answer": {"type": "string", "format": "date"}}
-		]}
+		]},
+		"events": {}
 	}
 }`
 
@@ -57,7 +64,10 @@ func fullConfig() AgentConfig {
 			ImageInput: ImageInputUnsupported, Thinking: EnabledThinking{BudgetTokens: 1024}, Effort: strp("high"),
 		},
 		MCP: []MCPGrant{{Name: "gh", URL: "https://mcp", DefaultPolicy: "require_approval",
-			Tools: []ToolRule{{Name: "t", Policy: "deny"}}}},
+			Tools: []ToolRule{{Name: "t", Policy: "deny"}},
+			Events: EventPolicy{DefaultPolicy: "require_approval", Events: []EventRule{
+				{Name: "push", Policy: "allow"}, {Name: "issue.opened", Policy: "deny"},
+			}}}},
 		Skills: []SkillGrant{{Name: "docs", SkillID: "sk", Version: int64p(2)}},
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
 			DefaultPolicy: "allow"}},
@@ -79,6 +89,7 @@ func fullConfig() AgentConfig {
 				CustomWidget{ID: "date", Description: "Pick a date.",
 					Props: `{"type":"object"}`, Answer: `{"format":"date","type":"string"}`},
 			}},
+			Events: &EventsGrant{},
 		},
 	}
 }
@@ -131,7 +142,7 @@ func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	encoded, _ := json.Marshal(body)
-	want := `{"attachments":{"type":"disabled"},"builtin":{"ask_user":null,"session_display_name":{"when":"never"}},"functions":[],"mcp":[],` +
+	want := `{"attachments":{"type":"disabled"},"builtin":{"ask_user":null,"events":null,"session_display_name":{"when":"never"}},"functions":[],"mcp":[],` +
 		`"model":{"context_window":2,"format":"openai_responses","image_input":"supported","max_tokens":1,"model":"gpt","reasoning_effort":null},` +
 		`"model_provider_id":"mp","sandboxes":[],"skills":[],"system_prompt":null,"volume":{"data":{"type":"disabled"}}}`
 	if got := CanonicalJSON(string(encoded)); got != want {
@@ -142,14 +153,14 @@ func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	folded := AgentConfig{
 		Model:     AnthropicModel{Model: "claude"},
-		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}}},
+		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}, Events: EventPolicy{Events: []EventRule{}}}},
 		Skills:    []SkillGrant{},
 		Sandboxes: []SandboxGrant{{Name: "s", Tools: []ToolRule{}}},
 		Functions: []FunctionGrant{{Name: "f", HTTPCredentials: []string{}}},
 	}.Canonical()
 	want := AgentConfig{
 		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
-		MCP:         []MCPGrant{{Name: "x"}},
+		MCP:         []MCPGrant{{Name: "x", Events: EventPolicy{DefaultPolicy: PolicyDeny}}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
 		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}}},
 		Volume:      VolumeConfig{Data: VolumeDataDisabled},
@@ -158,6 +169,92 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(folded, want) {
 		t.Fatalf("\n got %+v\nwant %+v", folded, want)
+	}
+}
+
+// An MCP grant's event policy left out is the one the server reads it as,
+// deny with no rules, so the grant equals the one a version answers and is
+// published in full. The events grant left out is published as null.
+func TestEventSettingsLeftOutAreWhatAVersionAnswers(t *testing.T) {
+	config := func(grant MCPGrant, builtin BuiltinGrants) AgentConfig {
+		return AgentConfig{Model: AnthropicModel{Model: "m"}, MCP: []MCPGrant{grant}, Builtin: builtin}.Canonical()
+	}
+	leftOut := config(MCPGrant{Name: "gh"}, BuiltinGrants{})
+	spelled := config(MCPGrant{Name: "gh", Events: EventPolicy{DefaultPolicy: PolicyDeny, Events: []EventRule{}}}, BuiltinGrants{})
+	if !leftOut.Equal(spelled) {
+		t.Fatalf("an event policy left out is %+v, spelled out %+v", leftOut.MCP[0].Events, spelled.MCP[0].Events)
+	}
+	allowing := config(MCPGrant{Name: "gh", Events: EventPolicy{DefaultPolicy: "allow"}}, BuiltinGrants{})
+	granting := config(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})
+	if leftOut.Equal(allowing) || leftOut.Equal(granting) {
+		t.Fatal("a config allowing or granting events compared equal to one that does neither")
+	}
+	if !granting.Equal(config(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})) {
+		t.Fatal("two configs granting events compared unequal")
+	}
+
+	for name, tc := range map[string]struct {
+		config AgentConfig
+		mcp    string
+		events string
+	}{
+		"left out": {leftOut, `{"default_policy":"deny","events":[]}`, `null`},
+		"granted":  {granting, `{"default_policy":"deny","events":[]}`, `{}`},
+		"allowed":  {allowing, `{"default_policy":"allow","events":[]}`, `null`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := tc.config.publishBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, _ := json.Marshal(body)
+			var published struct {
+				MCP []struct {
+					Events json.RawMessage `json:"events"`
+				} `json:"mcp"`
+				Builtin struct {
+					Events json.RawMessage `json:"events"`
+				} `json:"builtin"`
+			}
+			if err := json.Unmarshal(encoded, &published); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(published.MCP[0].Events); got != tc.mcp {
+				t.Fatalf("published mcp[0].events %s, want %s", got, tc.mcp)
+			}
+			if got := string(published.Builtin.Events); got != tc.events {
+				t.Fatalf("published builtin.events %s, want %s", got, tc.events)
+			}
+		})
+	}
+}
+
+// A version that answers no event setting at all reads as one denying every
+// event and granting no subscriptions.
+func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
+	const answered = `{
+	"system_prompt": null,
+	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
+		"image_input": "supported", "reasoning_effort": null},
+	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": []}],
+	"skills": [], "sandboxes": [], "functions": [],
+	"volume": {"data": {"type": "disabled"}},
+	"attachments": {"type": "disabled"},
+	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null}
+}`
+	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
+	got, unmanaged, err := version.AgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (EventPolicy{DefaultPolicy: PolicyDeny}); !reflect.DeepEqual(got.MCP[0].Events, want) {
+		t.Fatalf("mcp[0].events read as %+v, want %+v", got.MCP[0].Events, want)
+	}
+	if got.Builtin.Events != nil {
+		t.Fatal("builtin.events read as granted")
+	}
+	if names := unmanaged.Names(); len(names) != 0 {
+		t.Fatalf("read as holding %v besides", names)
 	}
 }
 
@@ -182,7 +279,8 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 	"system_prompt": null,
 	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
 		"image_input": "supported", "reasoning_effort": null},
-	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": []}],
+	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": [],
+		"events": {"default_policy": "deny", "events": []}}],
 	"skills": [{"name": "review", "skill_id": "sk", "version": {"type": "latest"}}],
 	"sandboxes": [{"name": "build", "environment": {"type": "platform", "release": "2026"},
 		"network": {"type": "unrestricted"}, "default_policy": "allow", "tools": []}],
@@ -190,7 +288,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": []}],
 	"volume": {"data": {"type": "disabled"}},
 	"attachments": {"type": "disabled"},
-	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null}
+	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null}
 }`
 	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
 	_, unmanaged, err := version.AgentConfig()
@@ -239,6 +337,9 @@ func TestAVersionConfigHoldingAFieldNoTypeNamesIsReadAndTheFieldNamed(t *testing
 		"a model setting":           {`"effort": "high"`, `"effort": "high", "speed": "fast"`, "model.speed"},
 		"a thinking setting":        {`"budget_tokens": 1024`, `"budget_tokens": 1024, "floor": 1`, "model.thinking.floor"},
 		"an mcp grant field":        {`"url": "https://mcp"`, `"url": "https://mcp", "headers": {}`, "mcp[0].headers"},
+		"an event policy field":     {`"events": {"default_policy": "require_approval"`, `"events": {"replay": true, "default_policy": "require_approval"`, "mcp[0].events.replay"},
+		"an event rule field":       {`{"name": "issue.opened", "policy": "deny"}`, `{"name": "issue.opened", "policy": "deny", "note": "n"}`, "mcp[0].events.events[1].note"},
+		"an events grant field":     {`"events": {}`, `"events": {"limit": 4}`, "builtin.events.limit"},
 		"a function network field":  {`"hosts": ["api.github.com"]`, `"hosts": ["api.github.com"], "ports": [443]`, "functions[1].network.ports"},
 		"a volume root":             {`"data": {"type": "enabled"}`, `"data": {"type": "enabled"}, "scratch": {"type": "enabled"}`, "volume.scratch"},
 		"an attachments field":      {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "enabled", "max": 3}`, "attachments.max"},

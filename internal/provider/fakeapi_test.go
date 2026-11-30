@@ -326,7 +326,9 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 		"sandboxes": []any{}, "functions": []any{},
 		"volume":      map[string]any{"data": map[string]any{"type": "disabled"}},
 		"attachments": map[string]any{"type": "disabled"},
-		"builtin":     map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil},
+		"builtin": map[string]any{
+			"session_display_name": map[string]any{"when": "never"}, "ask_user": nil, "events": nil,
+		},
 	}
 	for name, def := range later {
 		fields[name] = def
@@ -354,7 +356,8 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 		return nil, err
 	}
 	grants := map[string]map[string]any{
-		"mcp":    {"name": required, "url": required, "default_policy": required, "tools": []any{}},
+		"mcp": {"name": required, "url": required, "default_policy": required, "tools": []any{},
+			"events": map[string]any{"default_policy": "deny", "events": []any{}}},
 		"skills": {"name": required, "skill_id": required, "version": required},
 		"sandboxes": {"name": required, "environment": required, "network": map[string]any{"type": "unrestricted"},
 			"default_policy": required, "tools": []any{}},
@@ -371,6 +374,15 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 			if err := fill(object, fmt.Sprintf("%s[%d]", key, i), fields); err != nil {
 				return nil, err
 			}
+			if key != "mcp" {
+				continue
+			}
+			events, _ := object["events"].(map[string]any)
+			if err := fill(events, fmt.Sprintf("mcp[%d].events", i), map[string]any{
+				"default_policy": required, "events": []any{},
+			}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := fill(config["volume"].(map[string]any), "volume", map[string]any{
@@ -379,7 +391,7 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 		return nil, err
 	}
 	if err := fill(config["builtin"].(map[string]any), "builtin", map[string]any{
-		"session_display_name": map[string]any{"when": "never"}, "ask_user": nil,
+		"session_display_name": map[string]any{"when": "never"}, "ask_user": nil, "events": nil,
 	}); err != nil {
 		return nil, err
 	}

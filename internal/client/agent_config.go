@@ -242,6 +242,7 @@ func (c AgentConfig) Canonical() AgentConfig {
 	out.MCP = nil
 	for _, grant := range c.MCP {
 		grant.Tools = nilIfEmpty(grant.Tools)
+		grant.Events = grant.Events.canonical()
 		out.MCP = append(out.MCP, grant)
 	}
 	out.Skills = nilIfEmpty(slices.Clone(c.Skills))
@@ -595,15 +596,19 @@ func decodeThinking(data []byte) (AnthropicThinking, error) {
 	return nil, fmt.Errorf("unknown thinking %q", kind)
 }
 
-// Policy actions, as `PolicyActionBody` spells them.
-var PolicyActions = []string{"allow", "require_approval", "deny"}
+// PolicyDeny is the `PolicyActionBody` that refuses.
+const PolicyDeny = "deny"
 
-// MCPGrant is `McpGrantBody`.
+// Policy actions, as `PolicyActionBody` spells them.
+var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
+
+// MCPGrant is `McpGrantBody`. A zero Events denies every event.
 type MCPGrant struct {
-	Name          string     `json:"name"`
-	URL           string     `json:"url"`
-	DefaultPolicy string     `json:"default_policy"`
-	Tools         []ToolRule `json:"tools"`
+	Name          string      `json:"name"`
+	URL           string      `json:"url"`
+	DefaultPolicy string      `json:"default_policy"`
+	Tools         []ToolRule  `json:"tools"`
+	Events        EventPolicy `json:"events"`
 }
 
 // MarshalJSON writes a grant naming no tool with an empty list, as a version
@@ -619,6 +624,39 @@ func (g MCPGrant) MarshalJSON() ([]byte, error) {
 type ToolRule struct {
 	Name   string `json:"name"`
 	Policy string `json:"policy"`
+}
+
+// EventPolicy is `EventPolicyBody`: which of a server's events a session may
+// subscribe to. DefaultPolicy covers every event Events does not name; left
+// empty it is `deny`, which with no rules is what the server reads a grant
+// without an event policy as.
+type EventPolicy struct {
+	DefaultPolicy string      `json:"default_policy"`
+	Events        []EventRule `json:"events"`
+}
+
+// EventRule is `EventRuleBody`.
+type EventRule struct {
+	Name   string `json:"name"`
+	Policy string `json:"policy"`
+}
+
+// canonical spells out the default policy and folds an empty rule list to
+// nil.
+func (p EventPolicy) canonical() EventPolicy {
+	if p.DefaultPolicy == "" {
+		p.DefaultPolicy = PolicyDeny
+	}
+	p.Events = nilIfEmpty(p.Events)
+	return p
+}
+
+// MarshalJSON writes the policy in full, as a version answers it.
+func (p EventPolicy) MarshalJSON() ([]byte, error) {
+	type body EventPolicy
+	written := body(p.canonical())
+	written.Events = orEmpty(p.Events)
+	return json.Marshal(written)
 }
 
 // SkillGrant is `SkillGrantBody`. A nil Version is `latest`.
@@ -1028,11 +1066,18 @@ const (
 // DisplayNameWhens are the spellings of `DisplayNameWhenBody`.
 var DisplayNameWhens = []string{DisplayNameNever, DisplayNameEmpty, DisplayNameUntilUserEdits}
 
-// BuiltinGrants is `BuiltinGrantsBody`. A nil AskUser grants no forms.
+// BuiltinGrants is `BuiltinGrantsBody`. A nil AskUser grants no forms, and a
+// nil Events no event subscriptions.
 type BuiltinGrants struct {
 	SessionDisplayName string
 	AskUser            *AskUserGrant
+	Events             *EventsGrant
 }
+
+// EventsGrant is `EventsGrantBody`: the agent may subscribe its session to
+// the events its MCP servers offer, each under that server's EventPolicy. It
+// has no settings of its own.
+type EventsGrant struct{}
 
 type displayNameGrantJSON struct {
 	When string `json:"when"`
@@ -1041,6 +1086,7 @@ type displayNameGrantJSON struct {
 type builtinGrantsJSON struct {
 	SessionDisplayName displayNameGrantJSON `json:"session_display_name"`
 	AskUser            *AskUserGrant        `json:"ask_user"`
+	Events             *EventsGrant         `json:"events"`
 }
 
 func (b BuiltinGrants) MarshalJSON() ([]byte, error) {
@@ -1051,6 +1097,7 @@ func (b BuiltinGrants) MarshalJSON() ([]byte, error) {
 	return json.Marshal(builtinGrantsJSON{
 		SessionDisplayName: displayNameGrantJSON{When: when},
 		AskUser:            b.AskUser,
+		Events:             b.Events,
 	})
 }
 
@@ -1062,7 +1109,7 @@ func (b *BuiltinGrants) UnmarshalJSON(data []byte) error {
 	if err := oneOf("session display name setting", raw.SessionDisplayName.When, DisplayNameWhens...); err != nil {
 		return err
 	}
-	*b = BuiltinGrants{SessionDisplayName: raw.SessionDisplayName.When, AskUser: raw.AskUser}
+	*b = BuiltinGrants{SessionDisplayName: raw.SessionDisplayName.When, AskUser: raw.AskUser, Events: raw.Events}
 	return nil
 }
 

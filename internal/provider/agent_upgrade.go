@@ -71,9 +71,14 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 
 	servers, _ := state["mcp_servers"].([]any)
 	for _, server := range servers {
-		if grant, ok := server.(map[string]any); ok && grant["tools"] == nil {
+		grant, ok := server.(map[string]any)
+		if !ok {
+			continue
+		}
+		if grant["tools"] == nil {
 			grant["tools"] = []any{}
 		}
+		grant["events"] = map[string]any{"default_policy": client.PolicyDeny, "events": []any{}}
 	}
 	for _, name := range []string{"mcp_servers", "skills"} {
 		if state[name] == nil {
@@ -84,6 +89,6 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 	state["functions"] = []any{}
 	state["volume"] = map[string]any{"data": client.VolumeDataDisabled}
 	state["attachments"] = string(client.AttachmentsDisabled)
-	state["builtin"] = map[string]any{"session_display_name": client.DisplayNameNever, "ask_user": nil}
+	state["builtin"] = map[string]any{"session_display_name": client.DisplayNameNever, "ask_user": nil, "events": nil}
 	return json.Marshal(state)
 }
