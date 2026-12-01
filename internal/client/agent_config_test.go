@@ -19,7 +19,13 @@ const versionConfig = `{
 		"format": "anthropic", "model": "claude-sonnet-5", "max_tokens": 8192, "context_window": 1000000,
 		"image_input": "unsupported", "thinking": {"type": "enabled", "budget_tokens": 1024}, "effort": "high"
 	},
-	"mcp": [{"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}]}],
+	"mcp": [{
+		"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}],
+		"default_event_policy": "require_approval", "events": [
+			{"name": "push", "policy": "allow"},
+			{"name": "issue.opened", "policy": "deny"}
+		]
+	}],
 	"skills": [{"name": "docs", "skill_id": "sk", "version": {"type": "pinned", "number": 2}}],
 	"sandboxes": [{
 		"name": "build", "environment": {"type": "platform", "release": "2026"}, "network": {"type": "none"},
@@ -43,7 +49,8 @@ const versionConfig = `{
 		"ask_user": {"widgets": [
 			{"type": "select"},
 			{"type": "custom", "id": "date", "description": "Pick a date.", "props": {"type": "object"}, "answer": {"type": "string", "format": "date"}}
-		]}
+		]},
+		"events": {}
 	}
 }`
 
@@ -57,7 +64,10 @@ func fullConfig() AgentConfig {
 			ImageInput: ImageInputUnsupported, Thinking: EnabledThinking{BudgetTokens: 1024}, Effort: strp("high"),
 		},
 		MCP: []MCPGrant{{Name: "gh", URL: "https://mcp", DefaultPolicy: "require_approval",
-			Tools: []ToolRule{{Name: "t", Policy: "deny"}}}},
+			Tools:              []ToolRule{{Name: "t", Policy: "deny"}},
+			DefaultEventPolicy: "require_approval", Events: []EventRule{
+				{Name: "push", Policy: "allow"}, {Name: "issue.opened", Policy: "deny"},
+			}}},
 		Skills: []SkillGrant{{Name: "docs", SkillID: "sk", Version: int64p(2)}},
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
 			DefaultPolicy: "allow"}},
@@ -79,6 +89,7 @@ func fullConfig() AgentConfig {
 				CustomWidget{ID: "date", Description: "Pick a date.",
 					Props: `{"type":"object"}`, Answer: `{"format":"date","type":"string"}`},
 			}},
+			Events: &EventsGrant{},
 		},
 	}
 }
@@ -97,8 +108,9 @@ func TestAVersionConfigReadsBackAsWhatWasPublished(t *testing.T) {
 	}
 }
 
-// What the provider publishes is what a version answers, so a config
-// published and read back is the config the provider started from.
+// What the provider publishes is what a version answers, where every setting
+// says something, so a config published and read back is the config the
+// provider started from.
 func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 	body, err := fullConfig().publishBody()
 	if err != nil {
@@ -125,6 +137,7 @@ func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 
 // Every value left out is written as the server would read it, and an
 // empty list as an empty list, which the server takes where it refuses null.
+// Every default is published but the event settings', which are left out.
 func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	body, err := AgentConfig{ModelProviderID: "mp", Model: OpenAIResponsesModel{Model: "gpt", MaxTokens: 1, ContextWindow: 2}}.publishBody()
 	if err != nil {
@@ -142,14 +155,14 @@ func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	folded := AgentConfig{
 		Model:     AnthropicModel{Model: "claude"},
-		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}}},
+		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}, Events: []EventRule{}}},
 		Skills:    []SkillGrant{},
 		Sandboxes: []SandboxGrant{{Name: "s", Tools: []ToolRule{}}},
 		Functions: []FunctionGrant{{Name: "f", HTTPCredentials: []string{}}},
 	}.Canonical()
 	want := AgentConfig{
 		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
-		MCP:         []MCPGrant{{Name: "x"}},
+		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
 		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}}},
 		Volume:      VolumeConfig{Data: VolumeDataDisabled},
@@ -158,6 +171,111 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	}
 	if !reflect.DeepEqual(folded, want) {
 		t.Fatalf("\n got %+v\nwant %+v", folded, want)
+	}
+}
+
+// An MCP grant's event settings left out are the ones the server reads them
+// as, deny with no rules, so the grant equals the one a version answers.
+func TestEventSettingsLeftOutAreWhatAVersionAnswers(t *testing.T) {
+	leftOut := eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{})
+	spelled := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{})
+	if !leftOut.Equal(spelled) {
+		t.Fatalf("event settings left out are %+v, spelled out %+v", leftOut.MCP[0], spelled.MCP[0])
+	}
+	allowing := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{})
+	naming := eventsConfig(MCPGrant{Name: "gh", Events: []EventRule{{Name: "push", Policy: "allow"}}}, BuiltinGrants{})
+	granting := eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})
+	if leftOut.Equal(allowing) || leftOut.Equal(naming) || leftOut.Equal(granting) {
+		t.Fatal("a config allowing or granting events compared equal to one that does neither")
+	}
+	if !granting.Equal(eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})) {
+		t.Fatal("two configs granting events compared unequal")
+	}
+}
+
+func eventsConfig(grant MCPGrant, builtin BuiltinGrants) AgentConfig {
+	return AgentConfig{Model: AnthropicModel{Model: "m"}, MCP: []MCPGrant{grant}, Builtin: builtin}.Canonical()
+}
+
+// A publish names an event setting only where it says something: a server
+// refuses a field it does not name, and reads one left out as its default.
+func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
+	const absent = ""
+	rule := []EventRule{{Name: "push", Policy: "allow"}}
+	for name, tc := range map[string]struct {
+		config               AgentConfig
+		policy, rules, grant string
+	}{
+		"left out":    {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{}), absent, absent, absent},
+		"spelled out": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{}), absent, absent, absent},
+		"granted":     {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}}), absent, absent, `{}`},
+		"allowed":     {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{}), `"allow"`, absent, absent},
+		"named":       {eventsConfig(MCPGrant{Name: "gh", Events: rule}, BuiltinGrants{}), absent, `[{"name":"push","policy":"allow"}]`, absent},
+		"all three": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "require_approval", Events: rule}, BuiltinGrants{Events: &EventsGrant{}}),
+			`"require_approval"`, `[{"name":"push","policy":"allow"}]`, `{}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body, err := tc.config.publishJSON(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published struct {
+				MCP     []map[string]json.RawMessage `json:"mcp"`
+				Builtin map[string]json.RawMessage   `json:"builtin"`
+			}
+			if err := json.Unmarshal(body, &published); err != nil {
+				t.Fatal(err)
+			}
+			for at, field := range map[string]struct {
+				in   map[string]json.RawMessage
+				name string
+				want string
+			}{
+				"mcp[0].default_event_policy": {published.MCP[0], "default_event_policy", tc.policy},
+				"mcp[0].events":               {published.MCP[0], "events", tc.rules},
+				"builtin.events":              {published.Builtin, "events", tc.grant},
+			} {
+				got, named := field.in[field.name]
+				if named != (field.want != absent) || string(got) != field.want {
+					t.Errorf("published %s as %q (named: %t), want %q", at, got, named, field.want)
+				}
+			}
+			for _, kept := range []string{"name", "url", "default_policy", "tools"} {
+				if _, ok := published.MCP[0][kept]; !ok {
+					t.Errorf("published no mcp[0].%s", kept)
+				}
+			}
+		})
+	}
+}
+
+// A version that answers no event setting at all reads as one denying every
+// event and granting no subscriptions, and as holding nothing besides.
+func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
+	const answered = `{
+	"system_prompt": null,
+	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
+		"image_input": "supported", "reasoning_effort": null},
+	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": []}],
+	"skills": [], "sandboxes": [], "functions": [],
+	"volume": {"data": {"type": "disabled"}},
+	"attachments": {"type": "disabled"},
+	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null}
+}`
+	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
+	got, unmanaged, err := version.AgentConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := MCPGrant{Name: "docs", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: PolicyDeny}
+	if !reflect.DeepEqual(got.MCP[0], want) {
+		t.Fatalf("mcp[0] read as %+v, want %+v", got.MCP[0], want)
+	}
+	if got.Builtin.Events != nil {
+		t.Fatal("builtin.events read as granted")
+	}
+	if names := unmanaged.Names(); len(names) != 0 {
+		t.Fatalf("read as holding %v besides", names)
 	}
 }
 
@@ -182,7 +300,8 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 	"system_prompt": null,
 	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
 		"image_input": "supported", "reasoning_effort": null},
-	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": []}],
+	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": [],
+		"default_event_policy": "deny", "events": []}],
 	"skills": [{"name": "review", "skill_id": "sk", "version": {"type": "latest"}}],
 	"sandboxes": [{"name": "build", "environment": {"type": "platform", "release": "2026"},
 		"network": {"type": "unrestricted"}, "default_policy": "allow", "tools": []}],
@@ -190,7 +309,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": []}],
 	"volume": {"data": {"type": "disabled"}},
 	"attachments": {"type": "disabled"},
-	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null}
+	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null}
 }`
 	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
 	_, unmanaged, err := version.AgentConfig()
@@ -239,6 +358,8 @@ func TestAVersionConfigHoldingAFieldNoTypeNamesIsReadAndTheFieldNamed(t *testing
 		"a model setting":           {`"effort": "high"`, `"effort": "high", "speed": "fast"`, "model.speed"},
 		"a thinking setting":        {`"budget_tokens": 1024`, `"budget_tokens": 1024, "floor": 1`, "model.thinking.floor"},
 		"an mcp grant field":        {`"url": "https://mcp"`, `"url": "https://mcp", "headers": {}`, "mcp[0].headers"},
+		"an event rule field":       {`{"name": "issue.opened", "policy": "deny"}`, `{"name": "issue.opened", "policy": "deny", "note": "n"}`, "mcp[0].events[1].note"},
+		"an events grant field":     {`"events": {}`, `"events": {"limit": 4}`, "builtin.events.limit"},
 		"a function network field":  {`"hosts": ["api.github.com"]`, `"hosts": ["api.github.com"], "ports": [443]`, "functions[1].network.ports"},
 		"a volume root":             {`"data": {"type": "enabled"}`, `"data": {"type": "enabled"}, "scratch": {"type": "enabled"}`, "volume.scratch"},
 		"an attachments field":      {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "enabled", "max": 3}`, "attachments.max"},

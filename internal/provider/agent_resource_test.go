@@ -3,9 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
@@ -15,12 +17,21 @@ import (
 // anAgent is an agent holding one version's config, granting nothing.
 func anAgent(ctx context.Context, t *testing.T) agentModel {
 	t.Helper()
+	return anAgentGranting(ctx, t, nil, client.BuiltinGrants{})
+}
+
+// anAgentGranting is anAgent reaching the MCP servers and holding the
+// built-in grants given.
+func anAgentGranting(ctx context.Context, t *testing.T, mcp []client.MCPGrant, builtin client.BuiltinGrants) agentModel {
+	t.Helper()
 	var m agentModel
 	prompt := "be brief"
 	diags := setAgentConfig(ctx, &m, client.AgentConfig{
 		ModelProviderID: platformProviderID,
 		SystemPrompt:    &prompt,
 		Model:           client.AnthropicModel{Model: "claude-sonnet-5", MaxTokens: 8192, ContextWindow: 1000000},
+		MCP:             mcp,
+		Builtin:         builtin,
 	}.Canonical())
 	if diags.HasError() {
 		t.Fatalf("building the agent: %v", diags)
@@ -54,6 +65,25 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		}),
 	})
 
+	server := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow"}
+	reaching := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
+	subscribing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{Events: &client.EventsGrant{}})
+	server.DefaultEventPolicy, server.Events = "allow", []client.EventRule{{Name: "push", Policy: "deny"}}
+	allowing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
+
+	// A state that holds no event setting for the server, each attribute null.
+	policyless := anAgent(ctx, t)
+	policyless.MCPServers = types.ListValueMust(mcpServerType, []attr.Value{
+		types.ObjectValueMust(mcpServerType.AttrTypes, map[string]attr.Value{
+			"name":                 types.StringValue("gh"),
+			"url":                  types.StringValue("https://mcp"),
+			"default_policy":       types.StringValue("allow"),
+			"tools":                types.ListValueMust(toolRuleType, []attr.Value{}),
+			"default_event_policy": types.StringNull(),
+			"events":               types.ListNull(eventRuleType),
+		}),
+	})
+
 	// An agent whose versions were all published elsewhere, or none at all.
 	var versionless agentModel
 	clearAgentConfig(&versionless)
@@ -66,6 +96,9 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"another system prompt":          {another, state, true},
 		"a sandbox granted":              {sandboxed, state, true},
 		"a value known only after apply": {unknown, state, true},
+		"event subscriptions granted":    {subscribing, reaching, true},
+		"a server's events allowed":      {allowing, reaching, true},
+		"no event policy, or deny":       {reaching, policyless, false},
 		"an agent holding no version":    {state, versionless, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -135,5 +168,43 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 	}
 	if _, err := tftypes.ValueFromJSONWithOpts(upgraded, stateType, tftypes.ValueFromJSONOpts{}); err != nil {
 		t.Fatalf("the upgraded versionless state does not decode: %v\n%s", err, upgraded)
+	}
+}
+
+// A state holding no event attribute decodes under the schema, each one read
+// as null, so it needs no upgrade: the read that follows fills them in.
+func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
+	state := `{
+		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": "mp", "system_prompt": null,
+		"model": {
+			"anthropic": {"name": "claude", "max_tokens": 8, "context_window": 16, "image_input": "supported",
+				"thinking": null, "effort": null},
+			"openai_responses": null
+		},
+		"mcp_servers": [{"name": "gh", "url": "https://mcp", "default_policy": "allow", "tools": []}],
+		"skills": [], "sandboxes": [], "functions": [], "volume": {"data": "disabled"}, "attachments": "disabled",
+		"builtin": {"session_display_name": "never", "ask_user": null},
+		"allowed_origins": ["*"], "version": 1, "version_id": "v"
+	}`
+	ctx := context.Background()
+	schema := agentSchema()
+	raw, err := tftypes.ValueFromJSONWithOpts([]byte(state), schema.Type().TerraformType(ctx), tftypes.ValueFromJSONOpts{})
+	if err != nil {
+		t.Fatalf("the state does not decode: %v", err)
+	}
+	var m agentModel
+	if diags := (tfsdk.State{Raw: raw, Schema: schema}).Get(ctx, &m); diags.HasError() {
+		t.Fatalf("reading the state: %v", diags)
+	}
+	config, diags := agentConfig(ctx, m)
+	if diags.HasError() {
+		t.Fatalf("reading the config: %v", diags)
+	}
+	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny}
+	if !reflect.DeepEqual(config.MCP[0], want) {
+		t.Fatalf("mcp_servers[0] read as %+v, want %+v", config.MCP[0], want)
+	}
+	if config.Builtin.Events != nil {
+		t.Fatal("builtin.events read as granted")
 	}
 }

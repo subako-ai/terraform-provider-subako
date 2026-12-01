@@ -157,6 +157,24 @@ functions = [{
 }]
 ```
 
+An agent subscribes its session to the events its MCP servers offer once two
+settings allow it: `builtin.events`, which has no settings of its own and is
+turned on with `{}`, and each server's `default_event_policy` and `events`,
+which read the way its `default_policy` and `tools` do. Left out, the first is
+off and the second denies every event:
+
+```hcl
+mcp_servers = [{
+  name                 = "pager"
+  url                  = "https://pager.example.com/mcp"
+  default_policy       = "allow"
+  default_event_policy = "deny"
+  events               = [{ name = "incident.created", policy = "allow" }]
+}]
+
+builtin = { events = {} }
+```
+
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for
 the values you meant.

@@ -59,11 +59,18 @@ type toolRuleModel struct {
 	Policy types.String `tfsdk:"policy"`
 }
 
+type eventRuleModel struct {
+	Name   types.String `tfsdk:"name"`
+	Policy types.String `tfsdk:"policy"`
+}
+
 type mcpServerModel struct {
-	Name          types.String    `tfsdk:"name"`
-	URL           types.String    `tfsdk:"url"`
-	DefaultPolicy types.String    `tfsdk:"default_policy"`
-	Tools         []toolRuleModel `tfsdk:"tools"`
+	Name               types.String     `tfsdk:"name"`
+	URL                types.String     `tfsdk:"url"`
+	DefaultPolicy      types.String     `tfsdk:"default_policy"`
+	Tools              []toolRuleModel  `tfsdk:"tools"`
+	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
+	Events             []eventRuleModel `tfsdk:"events"`
 }
 
 type skillGrantModel struct {
@@ -129,6 +136,7 @@ type volumeModel struct {
 type builtinModel struct {
 	SessionDisplayName types.String  `tfsdk:"session_display_name"`
 	AskUser            *askUserModel `tfsdk:"ask_user"`
+	Events             *emptyObject  `tfsdk:"events"`
 }
 
 type askUserModel struct {
@@ -195,10 +203,12 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 	}
 	for _, server := range servers {
 		config.MCP = append(config.MCP, client.MCPGrant{
-			Name:          server.Name.ValueString(),
-			URL:           server.URL.ValueString(),
-			DefaultPolicy: server.DefaultPolicy.ValueString(),
-			Tools:         toolRules(server.Tools),
+			Name:               server.Name.ValueString(),
+			URL:                server.URL.ValueString(),
+			DefaultPolicy:      server.DefaultPolicy.ValueString(),
+			Tools:              toolRules(server.Tools),
+			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
+			Events:             eventRules(server.Events),
 		})
 	}
 	for _, skill := range skills {
@@ -280,6 +290,22 @@ func toolRules(tools []toolRuleModel) []client.ToolRule {
 	return rules
 }
 
+func eventRules(events []eventRuleModel) []client.EventRule {
+	var rules []client.EventRule
+	for _, event := range events {
+		rules = append(rules, client.EventRule{Name: event.Name.ValueString(), Policy: event.Policy.ValueString()})
+	}
+	return rules
+}
+
+func eventRuleModels(rules []client.EventRule) []eventRuleModel {
+	out := []eventRuleModel{}
+	for _, rule := range rules {
+		out = append(out, eventRuleModel{Name: types.StringValue(rule.Name), Policy: types.StringValue(rule.Policy)})
+	}
+	return out
+}
+
 func stringValues(values []types.String) []string {
 	var out []string
 	for _, value := range values {
@@ -322,6 +348,9 @@ func (f functionGrantModel) wire(diags *diag.Diagnostics) client.FunctionGrant {
 
 func (b builtinModel) wire(diags *diag.Diagnostics) client.BuiltinGrants {
 	grants := client.BuiltinGrants{SessionDisplayName: b.SessionDisplayName.ValueString()}
+	if b.Events != nil {
+		grants.Events = &client.EventsGrant{}
+	}
 	if b.AskUser == nil {
 		return grants
 	}
@@ -438,6 +467,9 @@ func functionGrantOf(grant client.FunctionGrant) functionGrantModel {
 
 func builtinOf(grants client.BuiltinGrants) builtinModel {
 	out := builtinModel{SessionDisplayName: types.StringValue(grants.SessionDisplayName)}
+	if grants.Events != nil {
+		out.Events = &emptyObject{}
+	}
 	if grants.AskUser == nil {
 		return out
 	}
@@ -478,10 +510,12 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 	servers := []mcpServerModel{}
 	for _, grant := range config.MCP {
 		servers = append(servers, mcpServerModel{
-			Name:          types.StringValue(grant.Name),
-			URL:           types.StringValue(grant.URL),
-			DefaultPolicy: types.StringValue(grant.DefaultPolicy),
-			Tools:         toolRuleModels(grant.Tools),
+			Name:               types.StringValue(grant.Name),
+			URL:                types.StringValue(grant.URL),
+			DefaultPolicy:      types.StringValue(grant.DefaultPolicy),
+			Tools:              toolRuleModels(grant.Tools),
+			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
+			Events:             eventRuleModels(grant.Events),
 		})
 	}
 	m.MCPServers, d = types.ListValueFrom(ctx, mcpServerType, servers)

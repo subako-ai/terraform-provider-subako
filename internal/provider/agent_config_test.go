@@ -90,6 +90,7 @@ resource "subako_agent" "a" {
 
   builtin = {
     session_display_name = "until_user_edits"
+    events               = {}
     ask_user = {
       widgets = [
         { select = {} },
@@ -164,6 +165,9 @@ func TestAFullConfigReadsBackAsWritten(t *testing.T) {
 						if err != nil {
 							return err
 						}
+						if events, _ := json.Marshal(config["builtin"].(map[string]any)["events"]); string(events) != `{}` {
+							return fmt.Errorf("the version holds builtin.events %s, want {}", events)
+						}
 						functions := config["functions"].([]any)
 						files, _ := json.Marshal(functions[0])
 						if want := `{"default_policy":"allow","http_credentials":[],"name":"files","network":{"type":"none"},` +
@@ -200,6 +204,207 @@ func TestAFullConfigReadsBackAsWritten(t *testing.T) {
 				ImportState:       true,
 				ImportStateVerify: true,
 			},
+		},
+	})
+}
+
+// eventsAgentHCL is an agent reaching one MCP server, carrying the server's
+// event settings and the built-in grants line given.
+func eventsAgentHCL(policy, builtin string) string {
+	return fmt.Sprintf(`
+resource "subako_agent" "a" {
+  name              = "support"
+  model_provider_id = %q
+  model             = { anthropic = { name = "claude-sonnet-5", max_tokens = 8192, context_window = 1000000 } }
+
+  mcp_servers = [{
+    name           = "github"
+    url            = "https://mcp.example.test/"
+    default_policy = "allow"
+%s
+  }]
+%s
+}
+`, platformProviderID, policy, builtin)
+}
+
+// checkLatestEvents compares the event settings of the newest version's
+// config, as JSON: its one MCP grant's default policy and rules, and the
+// built-in grant.
+func checkLatestEvents(api *fakeAPI, policy, rules, grant string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		config, err := latestConfig(api, s)
+		if err != nil {
+			return err
+		}
+		server := config["mcp"].([]any)[0].(map[string]any)
+		got, _ := json.Marshal(server["default_event_policy"])
+		if string(got) != policy {
+			return fmt.Errorf("the version holds mcp[0].default_event_policy %s, want %s", got, policy)
+		}
+		got, _ = json.Marshal(server["events"])
+		if string(got) != rules {
+			return fmt.Errorf("the version holds mcp[0].events %s, want %s", got, rules)
+		}
+		got, _ = json.Marshal(config["builtin"].(map[string]any)["events"])
+		if string(got) != grant {
+			return fmt.Errorf("the version holds builtin.events %s, want %s", got, grant)
+		}
+		return nil
+	}
+}
+
+// An agent's event settings are published as written and read back as the
+// same plan. Left out, they are what the server reads them as -- every event
+// denied, no subscriptions granted -- so spelling that out publishes nothing.
+func TestEventSettingsReadBackAsWritten(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	setting := func(name string) tfjsonpath.Path {
+		return tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey(name)
+	}
+	written := `    default_event_policy = "require_approval"
+    events = [
+      { name = "push", policy = "allow" },
+      { name = "issue.opened", policy = "deny" },
+    ]`
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config: head + eventsAgentHCL("", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 1),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", setting("default_event_policy"), knownvalue.StringExact("deny")),
+					statecheck.ExpectKnownValue("subako_agent.a", setting("events"), knownvalue.ListExact([]knownvalue.Check{})),
+					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"), knownvalue.Null()),
+				},
+			},
+			{
+				Config: head + eventsAgentHCL(`    default_event_policy = "deny"
+    events               = []`, `  builtin = {}`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 1),
+			},
+			{
+				Config: head + eventsAgentHCL(written, `  builtin = { events = {} }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 2),
+					checkLatestEvents(api, `"require_approval"`,
+						`[{"name":"push","policy":"allow"},{"name":"issue.opened","policy":"deny"}]`, `{}`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"),
+						knownvalue.MapExact(map[string]knownvalue.Check{})),
+				},
+			},
+			{
+				Config:           head + eventsAgentHCL(written, `  builtin = { events = {} }`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 2),
+			},
+			{
+				ResourceName:      "subako_agent.a",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: head + eventsAgentHCL("", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 3),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+				),
+			},
+		},
+	})
+}
+
+// A version holding event settings is one the provider types whole, so a
+// change to the agent's config is published, with the event settings the
+// configuration names.
+func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	granted := `  builtin = { events = {} }
+  system_prompt = %q`
+	allowed := `    default_event_policy = "allow"`
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{Config: head + eventsAgentHCL("", fmt.Sprintf(`  system_prompt = %q`, "be brief"))},
+			{
+				// Granted elsewhere, so the plan puts the version back.
+				PreConfig: editLatestConfig(api, func(config map[string]any) {
+					config["builtin"].(map[string]any)["events"] = map[string]any{}
+					config["mcp"].([]any)[0].(map[string]any)["default_event_policy"] = "allow"
+				}),
+				Config: head + eventsAgentHCL("", fmt.Sprintf(`  system_prompt = %q`, "be brief")),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 2),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+				),
+			},
+			{
+				Config: head + eventsAgentHCL(allowed, fmt.Sprintf(granted, "be brief")),
+				Check:  checkVersionCount(api, 3),
+			},
+			{
+				Config: head + eventsAgentHCL(allowed, fmt.Sprintf(granted, "be thorough")),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 4),
+					checkLatestConfig(api, "system_prompt", "be thorough"),
+					checkLatestEvents(api, `"allow"`, `[]`, `{}`),
+				),
+			},
+		},
+	})
+}
+
+// A configuration whose event settings say nothing publishes to a server
+// whose agent config names none, and reads back as the same plan; one that
+// sets any is refused by that server.
+func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) {
+	api, server := newFakeAPI(t)
+	api.withoutEventSettings = true
+	head := providerBlock(server.URL, api.workspaceID)
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	refused := regexp.MustCompile("unknown field")
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config: head + eventsAgentHCL("", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 1),
+					checkLatestEvents(api, `null`, `null`, `null`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a",
+						tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey("default_event_policy"), knownvalue.StringExact("deny")),
+				},
+			},
+			{
+				Config: head + eventsAgentHCL(`    default_event_policy = "deny"
+    events               = []`, `  builtin = {}`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 1),
+			},
+			{Config: head + eventsAgentHCL(`    default_event_policy = "allow"`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow" }]`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
 		},
 	})
 }
@@ -258,11 +463,11 @@ func editLatestConfig(api *fakeAPI, edit func(config map[string]any)) func() {
 	}
 }
 
-// A setting the provider has no type for does not stop a read. One of the
-// config's own is sent back with the next publish as it was read; one inside
-// a setting the provider rebuilds cannot be, so that publish is refused
-// rather than made without it.
-func TestASettingTheProviderDoesNotManageIsKeptOrThePublishRefused(t *testing.T) {
+// A setting the provider has no type for stops neither a read nor a publish.
+// One of the config's own is sent back with the next publish as it was read;
+// one inside a setting the provider rebuilds cannot be, so the next version
+// is published without it.
+func TestASettingTheProviderDoesNotManageIsKeptOrLeftOut(t *testing.T) {
 	api, server := newFakeAPI(t)
 	api.laterConfigFields = map[string]any{"memory": map[string]any{"type": "disabled"}}
 	head := providerBlock(server.URL, api.workspaceID)
@@ -301,17 +506,22 @@ func TestASettingTheProviderDoesNotManageIsKeptOrThePublishRefused(t *testing.T)
 				},
 			},
 			{
-				Config:      head + minimalAgentHCL("be exact", ""),
-				ExpectError: regexp.MustCompile(`(?s)publishing would drop.*volume\.scratch`),
-			},
-			{
-				// The scratch root goes, as an upgraded provider's publish
-				// would have it, so the agent can be destroyed as it stands.
-				PreConfig: editLatestConfig(api, func(config map[string]any) {
-					delete(config["volume"].(map[string]any), "scratch")
-				}),
-				Config: head + minimalAgentHCL("be thorough", ""),
-				Check:  checkVersionCount(api, 2),
+				Config: head + minimalAgentHCL("be exact", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 3),
+					checkLatestConfig(api, "system_prompt", "be exact"),
+					checkLatestConfig(api, "memory", map[string]any{"type": "enabled"}),
+					func(s *terraform.State) error {
+						config, err := latestConfig(api, s)
+						if err != nil {
+							return err
+						}
+						if _, held := config["volume"].(map[string]any)["scratch"]; held {
+							return fmt.Errorf("the version still holds volume.scratch")
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})
