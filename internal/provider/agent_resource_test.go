@@ -68,18 +68,19 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	server := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow"}
 	reaching := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 	subscribing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{Events: &client.EventsGrant{}})
-	server.Events = client.EventPolicy{DefaultPolicy: "allow", Events: []client.EventRule{{Name: "push", Policy: "deny"}}}
+	server.DefaultEventPolicy, server.Events = "allow", []client.EventRule{{Name: "push", Policy: "deny"}}
 	allowing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 
-	// A state that holds no event policy for the server, the attribute null.
+	// A state that holds no event setting for the server, each attribute null.
 	policyless := anAgent(ctx, t)
 	policyless.MCPServers = types.ListValueMust(mcpServerType, []attr.Value{
 		types.ObjectValueMust(mcpServerType.AttrTypes, map[string]attr.Value{
-			"name":           types.StringValue("gh"),
-			"url":            types.StringValue("https://mcp"),
-			"default_policy": types.StringValue("allow"),
-			"tools":          types.ListValueMust(toolRuleType, []attr.Value{}),
-			"events":         types.ObjectNull(eventPolicyType.AttrTypes),
+			"name":                 types.StringValue("gh"),
+			"url":                  types.StringValue("https://mcp"),
+			"default_policy":       types.StringValue("allow"),
+			"tools":                types.ListValueMust(toolRuleType, []attr.Value{}),
+			"default_event_policy": types.StringNull(),
+			"events":               types.ListNull(eventRuleType),
 		}),
 	})
 
@@ -199,8 +200,9 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 	if diags.HasError() {
 		t.Fatalf("reading the config: %v", diags)
 	}
-	if want := (client.EventPolicy{DefaultPolicy: client.PolicyDeny}); !reflect.DeepEqual(config.MCP[0].Events, want) {
-		t.Fatalf("mcp_servers[0].events read as %+v, want %+v", config.MCP[0].Events, want)
+	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny}
+	if !reflect.DeepEqual(config.MCP[0], want) {
+		t.Fatalf("mcp_servers[0] read as %+v, want %+v", config.MCP[0], want)
 	}
 	if config.Builtin.Events != nil {
 		t.Fatal("builtin.events read as granted")

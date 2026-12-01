@@ -64,17 +64,13 @@ type eventRuleModel struct {
 	Policy types.String `tfsdk:"policy"`
 }
 
-type eventPolicyModel struct {
-	DefaultPolicy types.String     `tfsdk:"default_policy"`
-	Events        []eventRuleModel `tfsdk:"events"`
-}
-
 type mcpServerModel struct {
-	Name          types.String      `tfsdk:"name"`
-	URL           types.String      `tfsdk:"url"`
-	DefaultPolicy types.String      `tfsdk:"default_policy"`
-	Tools         []toolRuleModel   `tfsdk:"tools"`
-	Events        *eventPolicyModel `tfsdk:"events"`
+	Name               types.String     `tfsdk:"name"`
+	URL                types.String     `tfsdk:"url"`
+	DefaultPolicy      types.String     `tfsdk:"default_policy"`
+	Tools              []toolRuleModel  `tfsdk:"tools"`
+	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
+	Events             []eventRuleModel `tfsdk:"events"`
 }
 
 type skillGrantModel struct {
@@ -207,11 +203,12 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 	}
 	for _, server := range servers {
 		config.MCP = append(config.MCP, client.MCPGrant{
-			Name:          server.Name.ValueString(),
-			URL:           server.URL.ValueString(),
-			DefaultPolicy: server.DefaultPolicy.ValueString(),
-			Tools:         toolRules(server.Tools),
-			Events:        server.Events.wire(),
+			Name:               server.Name.ValueString(),
+			URL:                server.URL.ValueString(),
+			DefaultPolicy:      server.DefaultPolicy.ValueString(),
+			Tools:              toolRules(server.Tools),
+			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
+			Events:             eventRules(server.Events),
 		})
 	}
 	for _, skill := range skills {
@@ -293,22 +290,18 @@ func toolRules(tools []toolRuleModel) []client.ToolRule {
 	return rules
 }
 
-// wire is the zero policy for one left unset, which denies every event.
-func (p *eventPolicyModel) wire() client.EventPolicy {
-	if p == nil {
-		return client.EventPolicy{}
+func eventRules(events []eventRuleModel) []client.EventRule {
+	var rules []client.EventRule
+	for _, event := range events {
+		rules = append(rules, client.EventRule{Name: event.Name.ValueString(), Policy: event.Policy.ValueString()})
 	}
-	policy := client.EventPolicy{DefaultPolicy: p.DefaultPolicy.ValueString()}
-	for _, event := range p.Events {
-		policy.Events = append(policy.Events, client.EventRule{Name: event.Name.ValueString(), Policy: event.Policy.ValueString()})
-	}
-	return policy
+	return rules
 }
 
-func eventPolicyOf(policy client.EventPolicy) *eventPolicyModel {
-	out := &eventPolicyModel{DefaultPolicy: types.StringValue(policy.DefaultPolicy), Events: []eventRuleModel{}}
-	for _, rule := range policy.Events {
-		out.Events = append(out.Events, eventRuleModel{Name: types.StringValue(rule.Name), Policy: types.StringValue(rule.Policy)})
+func eventRuleModels(rules []client.EventRule) []eventRuleModel {
+	out := []eventRuleModel{}
+	for _, rule := range rules {
+		out = append(out, eventRuleModel{Name: types.StringValue(rule.Name), Policy: types.StringValue(rule.Policy)})
 	}
 	return out
 }
@@ -517,11 +510,12 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 	servers := []mcpServerModel{}
 	for _, grant := range config.MCP {
 		servers = append(servers, mcpServerModel{
-			Name:          types.StringValue(grant.Name),
-			URL:           types.StringValue(grant.URL),
-			DefaultPolicy: types.StringValue(grant.DefaultPolicy),
-			Tools:         toolRuleModels(grant.Tools),
-			Events:        eventPolicyOf(grant.Events),
+			Name:               types.StringValue(grant.Name),
+			URL:                types.StringValue(grant.URL),
+			DefaultPolicy:      types.StringValue(grant.DefaultPolicy),
+			Tools:              toolRuleModels(grant.Tools),
+			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
+			Events:             eventRuleModels(grant.Events),
 		})
 	}
 	m.MCPServers, d = types.ListValueFrom(ctx, mcpServerType, servers)

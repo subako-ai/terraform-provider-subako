@@ -986,16 +986,13 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
 		"a custom widget schema that is not JSON": {agentHCL(anthropicModelHCL + `
   builtin = { ask_user = { widgets = [{ custom = { id = "w", description = "d", props = "{", answer = "{}" } }] } }`),
 			`props`},
-		"an event policy without its default": {agentHCL(anthropicModelHCL + `
-  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", events = {} }]`),
-			`default_policy`},
 		"an event policy the server does not spell": {agentHCL(anthropicModelHCL + `
-  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", events = { default_policy = "ask" } }]`),
-			`default_policy`},
+  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "ask" }]`),
+			`default_event_policy`},
 		"an event rule with a policy the server does not spell": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{
     name = "gh", url = "https://x", default_policy = "allow"
-    events = { default_policy = "deny", events = [{ name = "push", policy = "ask" }] }
+    events = [{ name = "push", policy = "ask" }]
   }]`), `policy`},
 		"a bad grant name": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "Bad Name", url = "https://x", default_policy = "allow" }]`),

@@ -21,10 +21,10 @@ const versionConfig = `{
 	},
 	"mcp": [{
 		"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}],
-		"events": {"default_policy": "require_approval", "events": [
+		"default_event_policy": "require_approval", "events": [
 			{"name": "push", "policy": "allow"},
 			{"name": "issue.opened", "policy": "deny"}
-		]}
+		]
 	}],
 	"skills": [{"name": "docs", "skill_id": "sk", "version": {"type": "pinned", "number": 2}}],
 	"sandboxes": [{
@@ -64,10 +64,10 @@ func fullConfig() AgentConfig {
 			ImageInput: ImageInputUnsupported, Thinking: EnabledThinking{BudgetTokens: 1024}, Effort: strp("high"),
 		},
 		MCP: []MCPGrant{{Name: "gh", URL: "https://mcp", DefaultPolicy: "require_approval",
-			Tools: []ToolRule{{Name: "t", Policy: "deny"}},
-			Events: EventPolicy{DefaultPolicy: "require_approval", Events: []EventRule{
+			Tools:              []ToolRule{{Name: "t", Policy: "deny"}},
+			DefaultEventPolicy: "require_approval", Events: []EventRule{
 				{Name: "push", Policy: "allow"}, {Name: "issue.opened", Policy: "deny"},
-			}}}},
+			}}},
 		Skills: []SkillGrant{{Name: "docs", SkillID: "sk", Version: int64p(2)}},
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
 			DefaultPolicy: "allow"}},
@@ -108,8 +108,9 @@ func TestAVersionConfigReadsBackAsWhatWasPublished(t *testing.T) {
 	}
 }
 
-// What the provider publishes is what a version answers, so a config
-// published and read back is the config the provider started from.
+// What the provider publishes is what a version answers, where every setting
+// says something, so a config published and read back is the config the
+// provider started from.
 func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 	body, err := fullConfig().publishBody()
 	if err != nil {
@@ -136,13 +137,14 @@ func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 
 // Every value left out is written as the server would read it, and an
 // empty list as an empty list, which the server takes where it refuses null.
+// Every default is published but the event settings', which are left out.
 func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	body, err := AgentConfig{ModelProviderID: "mp", Model: OpenAIResponsesModel{Model: "gpt", MaxTokens: 1, ContextWindow: 2}}.publishBody()
 	if err != nil {
 		t.Fatal(err)
 	}
 	encoded, _ := json.Marshal(body)
-	want := `{"attachments":{"type":"disabled"},"builtin":{"ask_user":null,"events":null,"session_display_name":{"when":"never"}},"functions":[],"mcp":[],` +
+	want := `{"attachments":{"type":"disabled"},"builtin":{"ask_user":null,"session_display_name":{"when":"never"}},"functions":[],"mcp":[],` +
 		`"model":{"context_window":2,"format":"openai_responses","image_input":"supported","max_tokens":1,"model":"gpt","reasoning_effort":null},` +
 		`"model_provider_id":"mp","sandboxes":[],"skills":[],"system_prompt":null,"volume":{"data":{"type":"disabled"}}}`
 	if got := CanonicalJSON(string(encoded)); got != want {
@@ -153,14 +155,14 @@ func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	folded := AgentConfig{
 		Model:     AnthropicModel{Model: "claude"},
-		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}, Events: EventPolicy{Events: []EventRule{}}}},
+		MCP:       []MCPGrant{{Name: "x", Tools: []ToolRule{}, Events: []EventRule{}}},
 		Skills:    []SkillGrant{},
 		Sandboxes: []SandboxGrant{{Name: "s", Tools: []ToolRule{}}},
 		Functions: []FunctionGrant{{Name: "f", HTTPCredentials: []string{}}},
 	}.Canonical()
 	want := AgentConfig{
 		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
-		MCP:         []MCPGrant{{Name: "x", Events: EventPolicy{DefaultPolicy: PolicyDeny}}},
+		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
 		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}}},
 		Volume:      VolumeConfig{Data: VolumeDataDisabled},
@@ -172,65 +174,83 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	}
 }
 
-// An MCP grant's event policy left out is the one the server reads it as,
-// deny with no rules, so the grant equals the one a version answers and is
-// published in full. The events grant left out is published as null.
+// An MCP grant's event settings left out are the ones the server reads them
+// as, deny with no rules, so the grant equals the one a version answers.
 func TestEventSettingsLeftOutAreWhatAVersionAnswers(t *testing.T) {
-	config := func(grant MCPGrant, builtin BuiltinGrants) AgentConfig {
-		return AgentConfig{Model: AnthropicModel{Model: "m"}, MCP: []MCPGrant{grant}, Builtin: builtin}.Canonical()
-	}
-	leftOut := config(MCPGrant{Name: "gh"}, BuiltinGrants{})
-	spelled := config(MCPGrant{Name: "gh", Events: EventPolicy{DefaultPolicy: PolicyDeny, Events: []EventRule{}}}, BuiltinGrants{})
+	leftOut := eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{})
+	spelled := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{})
 	if !leftOut.Equal(spelled) {
-		t.Fatalf("an event policy left out is %+v, spelled out %+v", leftOut.MCP[0].Events, spelled.MCP[0].Events)
+		t.Fatalf("event settings left out are %+v, spelled out %+v", leftOut.MCP[0], spelled.MCP[0])
 	}
-	allowing := config(MCPGrant{Name: "gh", Events: EventPolicy{DefaultPolicy: "allow"}}, BuiltinGrants{})
-	granting := config(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})
-	if leftOut.Equal(allowing) || leftOut.Equal(granting) {
+	allowing := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{})
+	naming := eventsConfig(MCPGrant{Name: "gh", Events: []EventRule{{Name: "push", Policy: "allow"}}}, BuiltinGrants{})
+	granting := eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})
+	if leftOut.Equal(allowing) || leftOut.Equal(naming) || leftOut.Equal(granting) {
 		t.Fatal("a config allowing or granting events compared equal to one that does neither")
 	}
-	if !granting.Equal(config(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})) {
+	if !granting.Equal(eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})) {
 		t.Fatal("two configs granting events compared unequal")
 	}
+}
 
+func eventsConfig(grant MCPGrant, builtin BuiltinGrants) AgentConfig {
+	return AgentConfig{Model: AnthropicModel{Model: "m"}, MCP: []MCPGrant{grant}, Builtin: builtin}.Canonical()
+}
+
+// A publish names an event setting only where it says something: a server
+// refuses a field it does not name, and reads one left out as its default.
+func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
+	const absent = ""
+	rule := []EventRule{{Name: "push", Policy: "allow"}}
 	for name, tc := range map[string]struct {
-		config AgentConfig
-		mcp    string
-		events string
+		config               AgentConfig
+		policy, rules, grant string
 	}{
-		"left out": {leftOut, `{"default_policy":"deny","events":[]}`, `null`},
-		"granted":  {granting, `{"default_policy":"deny","events":[]}`, `{}`},
-		"allowed":  {allowing, `{"default_policy":"allow","events":[]}`, `null`},
+		"left out":    {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{}), absent, absent, absent},
+		"spelled out": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{}), absent, absent, absent},
+		"granted":     {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}}), absent, absent, `{}`},
+		"allowed":     {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{}), `"allow"`, absent, absent},
+		"named":       {eventsConfig(MCPGrant{Name: "gh", Events: rule}, BuiltinGrants{}), absent, `[{"name":"push","policy":"allow"}]`, absent},
+		"all three": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "require_approval", Events: rule}, BuiltinGrants{Events: &EventsGrant{}}),
+			`"require_approval"`, `[{"name":"push","policy":"allow"}]`, `{}`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body, err := tc.config.publishBody()
+			body, err := tc.config.publishJSON(nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			encoded, _ := json.Marshal(body)
 			var published struct {
-				MCP []struct {
-					Events json.RawMessage `json:"events"`
-				} `json:"mcp"`
-				Builtin struct {
-					Events json.RawMessage `json:"events"`
-				} `json:"builtin"`
+				MCP     []map[string]json.RawMessage `json:"mcp"`
+				Builtin map[string]json.RawMessage   `json:"builtin"`
 			}
-			if err := json.Unmarshal(encoded, &published); err != nil {
+			if err := json.Unmarshal(body, &published); err != nil {
 				t.Fatal(err)
 			}
-			if got := string(published.MCP[0].Events); got != tc.mcp {
-				t.Fatalf("published mcp[0].events %s, want %s", got, tc.mcp)
+			for at, field := range map[string]struct {
+				in   map[string]json.RawMessage
+				name string
+				want string
+			}{
+				"mcp[0].default_event_policy": {published.MCP[0], "default_event_policy", tc.policy},
+				"mcp[0].events":               {published.MCP[0], "events", tc.rules},
+				"builtin.events":              {published.Builtin, "events", tc.grant},
+			} {
+				got, named := field.in[field.name]
+				if named != (field.want != absent) || string(got) != field.want {
+					t.Errorf("published %s as %q (named: %t), want %q", at, got, named, field.want)
+				}
 			}
-			if got := string(published.Builtin.Events); got != tc.events {
-				t.Fatalf("published builtin.events %s, want %s", got, tc.events)
+			for _, kept := range []string{"name", "url", "default_policy", "tools"} {
+				if _, ok := published.MCP[0][kept]; !ok {
+					t.Errorf("published no mcp[0].%s", kept)
+				}
 			}
 		})
 	}
 }
 
 // A version that answers no event setting at all reads as one denying every
-// event and granting no subscriptions.
+// event and granting no subscriptions, and as holding nothing besides.
 func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	const answered = `{
 	"system_prompt": null,
@@ -247,8 +267,9 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (EventPolicy{DefaultPolicy: PolicyDeny}); !reflect.DeepEqual(got.MCP[0].Events, want) {
-		t.Fatalf("mcp[0].events read as %+v, want %+v", got.MCP[0].Events, want)
+	want := MCPGrant{Name: "docs", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: PolicyDeny}
+	if !reflect.DeepEqual(got.MCP[0], want) {
+		t.Fatalf("mcp[0] read as %+v, want %+v", got.MCP[0], want)
 	}
 	if got.Builtin.Events != nil {
 		t.Fatal("builtin.events read as granted")
@@ -280,7 +301,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
 		"image_input": "supported", "reasoning_effort": null},
 	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": [],
-		"events": {"default_policy": "deny", "events": []}}],
+		"default_event_policy": "deny", "events": []}],
 	"skills": [{"name": "review", "skill_id": "sk", "version": {"type": "latest"}}],
 	"sandboxes": [{"name": "build", "environment": {"type": "platform", "release": "2026"},
 		"network": {"type": "unrestricted"}, "default_policy": "allow", "tools": []}],
@@ -337,8 +358,7 @@ func TestAVersionConfigHoldingAFieldNoTypeNamesIsReadAndTheFieldNamed(t *testing
 		"a model setting":           {`"effort": "high"`, `"effort": "high", "speed": "fast"`, "model.speed"},
 		"a thinking setting":        {`"budget_tokens": 1024`, `"budget_tokens": 1024, "floor": 1`, "model.thinking.floor"},
 		"an mcp grant field":        {`"url": "https://mcp"`, `"url": "https://mcp", "headers": {}`, "mcp[0].headers"},
-		"an event policy field":     {`"events": {"default_policy": "require_approval"`, `"events": {"replay": true, "default_policy": "require_approval"`, "mcp[0].events.replay"},
-		"an event rule field":       {`{"name": "issue.opened", "policy": "deny"}`, `{"name": "issue.opened", "policy": "deny", "note": "n"}`, "mcp[0].events.events[1].note"},
+		"an event rule field":       {`{"name": "issue.opened", "policy": "deny"}`, `{"name": "issue.opened", "policy": "deny", "note": "n"}`, "mcp[0].events[1].note"},
 		"an events grant field":     {`"events": {}`, `"events": {"limit": 4}`, "builtin.events.limit"},
 		"a function network field":  {`"hosts": ["api.github.com"]`, `"hosts": ["api.github.com"], "ports": [443]`, "functions[1].network.ports"},
 		"a volume root":             {`"data": {"type": "enabled"}`, `"data": {"type": "enabled"}, "scratch": {"type": "enabled"}`, "volume.scratch"},

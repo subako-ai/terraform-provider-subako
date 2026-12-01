@@ -101,53 +101,39 @@ func defaultPolicyAttribute(applies string) schema.StringAttribute {
 	}
 }
 
-var (
-	eventRuleType = types.ObjectType{AttrTypes: map[string]attr.Type{
-		"name":   types.StringType,
-		"policy": types.StringType,
-	}}
-	eventPolicyType = types.ObjectType{AttrTypes: map[string]attr.Type{
-		"default_policy": types.StringType,
-		"events":         types.ListType{ElemType: eventRuleType},
-	}}
-)
+var eventRuleType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	"name":   types.StringType,
+	"policy": types.StringType,
+}}
 
-// noEvents is an MCP grant's event policy left out: every event is denied.
-var noEvents = types.ObjectValueMust(eventPolicyType.AttrTypes, map[string]attr.Value{
-	"default_policy": types.StringValue(client.PolicyDeny),
-	"events":         types.ListValueMust(eventRuleType, []attr.Value{}),
-})
-
-// eventPolicyAttribute is an MCP grant's `EventPolicyBody`, read the way the
-// grant's tool policy is.
-func eventPolicyAttribute() schema.SingleNestedAttribute {
-	return schema.SingleNestedAttribute{
+// defaultEventPolicyAttribute is an MCP grant's `default_event_policy`.
+func defaultEventPolicyAttribute() schema.StringAttribute {
+	return schema.StringAttribute{
 		Optional: true,
 		Computed: true,
 		Description: "Which of the server's events a session may subscribe to, where the agent holds " +
-			"`builtin.events`. Left unset, every event is denied.",
-		Default: objectdefault.StaticValue(noEvents),
-		Attributes: map[string]schema.Attribute{
-			"default_policy": schema.StringAttribute{
-				Required: true,
-				Description: "Applies to every event `events` does not name, including one the server adds " +
-					"after this version is published.",
-				Validators: oneOf(client.PolicyActions),
-			},
-			"events": schema.ListNestedAttribute{
-				Optional:    true,
-				Computed:    true,
-				Description: "Per-event policies. An event not named here takes `default_policy`.",
-				Default:     emptyList(eventRuleType),
-				NestedObject: schema.NestedAttributeObject{
-					Attributes: map[string]schema.Attribute{
-						"name": schema.StringAttribute{
-							Required:    true,
-							Description: "The event's name, exactly as the server reports it.",
-						},
-						"policy": schema.StringAttribute{Required: true, Validators: oneOf(client.PolicyActions)},
-					},
+			"`builtin.events`: applies to every event `events` does not name, including one the server " +
+			"adds after this version is published. Defaults to `deny`.",
+		Default:    stringdefault.StaticString(client.PolicyDeny),
+		Validators: oneOf(client.PolicyActions),
+	}
+}
+
+// eventsAttribute is an MCP grant's event rules, read the way its tool rules
+// are.
+func eventsAttribute() schema.ListNestedAttribute {
+	return schema.ListNestedAttribute{
+		Optional:    true,
+		Computed:    true,
+		Description: "Per-event policies. An event not named here takes `default_event_policy`.",
+		Default:     emptyList(eventRuleType),
+		NestedObject: schema.NestedAttributeObject{
+			Attributes: map[string]schema.Attribute{
+				"name": schema.StringAttribute{
+					Required:    true,
+					Description: "The event's name, exactly as the server reports it.",
 				},
+				"policy": schema.StringAttribute{Required: true, Validators: oneOf(client.PolicyActions)},
 			},
 		},
 	}
@@ -247,21 +233,23 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 					Description: "Unique within `mcp_servers`.",
 					Validators:  grantNameValidators(),
 				},
-				"url":            schema.StringAttribute{Required: true},
-				"default_policy": defaultPolicyAttribute("the server adds after this version is published"),
-				"tools":          toolsAttribute(),
-				"events":         eventPolicyAttribute(),
+				"url":                  schema.StringAttribute{Required: true},
+				"default_policy":       defaultPolicyAttribute("the server adds after this version is published"),
+				"tools":                toolsAttribute(),
+				"default_event_policy": defaultEventPolicyAttribute(),
+				"events":               eventsAttribute(),
 			},
 		},
 	}
 }
 
 var mcpServerType = types.ObjectType{AttrTypes: map[string]attr.Type{
-	"name":           types.StringType,
-	"url":            types.StringType,
-	"default_policy": types.StringType,
-	"tools":          types.ListType{ElemType: toolRuleType},
-	"events":         eventPolicyType,
+	"name":                 types.StringType,
+	"url":                  types.StringType,
+	"default_policy":       types.StringType,
+	"tools":                types.ListType{ElemType: toolRuleType},
+	"default_event_policy": types.StringType,
+	"events":               types.ListType{ElemType: eventRuleType},
 }}
 
 func skillsAttribute() schema.ListNestedAttribute {
@@ -537,7 +525,7 @@ func builtinAttribute() schema.SingleNestedAttribute {
 			"events": schema.SingleNestedAttribute{
 				Optional: true,
 				Description: "Lets the agent subscribe its session to the events its MCP servers offer, each " +
-					"under that server's `events` policy. It has no settings: `{}` turns it on. Left unset, " +
+					"under that server's `default_event_policy` and `events`. It has no settings: `{}` turns it on. Left unset, " +
 					"the agent cannot subscribe.",
 				Attributes: map[string]schema.Attribute{},
 			},

@@ -57,6 +57,9 @@ type fakeAPI struct {
 	// for, each with the default the server reads it as: the server a
 	// provider meets once the API has grown.
 	laterConfigFields map[string]any
+	// withoutEventSettings makes the server one whose agent config names no
+	// event setting: it refuses a publish naming one and answers none.
+	withoutEventSettings bool
 }
 
 type fakeAgent struct {
@@ -313,8 +316,9 @@ func (a *fakeAPI) putSecurity(r *http.Request, args []string) (int, any) {
 
 // publishedConfig reads a publish body as the server does: a field the
 // config does not name is refused, and the version answers every field, one
-// left out at the default the server reads it as.
-func publishedConfig(body map[string]any, later map[string]any) (map[string]any, error) {
+// left out at the default the server reads it as. A server withoutEvents
+// names no event setting.
+func publishedConfig(body map[string]any, later map[string]any, withoutEvents bool) (map[string]any, error) {
 	config := map[string]any{}
 	for k, v := range body {
 		if k != "model_provider_id" {
@@ -326,9 +330,14 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 		"sandboxes": []any{}, "functions": []any{},
 		"volume":      map[string]any{"data": map[string]any{"type": "disabled"}},
 		"attachments": map[string]any{"type": "disabled"},
-		"builtin": map[string]any{
-			"session_display_name": map[string]any{"when": "never"}, "ask_user": nil, "events": nil,
-		},
+		"builtin":     map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil},
+	}
+	builtin := map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil}
+	mcp := map[string]any{"name": required, "url": required, "default_policy": required, "tools": []any{}}
+	if !withoutEvents {
+		fields["builtin"].(map[string]any)["events"] = nil
+		builtin["events"] = nil
+		mcp["default_event_policy"], mcp["events"] = "deny", []any{}
 	}
 	for name, def := range later {
 		fields[name] = def
@@ -356,8 +365,7 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 		return nil, err
 	}
 	grants := map[string]map[string]any{
-		"mcp": {"name": required, "url": required, "default_policy": required, "tools": []any{},
-			"events": map[string]any{"default_policy": "deny", "events": []any{}}},
+		"mcp":    mcp,
 		"skills": {"name": required, "skill_id": required, "version": required},
 		"sandboxes": {"name": required, "environment": required, "network": map[string]any{"type": "unrestricted"},
 			"default_policy": required, "tools": []any{}},
@@ -374,15 +382,6 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 			if err := fill(object, fmt.Sprintf("%s[%d]", key, i), fields); err != nil {
 				return nil, err
 			}
-			if key != "mcp" {
-				continue
-			}
-			events, _ := object["events"].(map[string]any)
-			if err := fill(events, fmt.Sprintf("mcp[%d].events", i), map[string]any{
-				"default_policy": required, "events": []any{},
-			}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	if err := fill(config["volume"].(map[string]any), "volume", map[string]any{
@@ -390,9 +389,7 @@ func publishedConfig(body map[string]any, later map[string]any) (map[string]any,
 	}); err != nil {
 		return nil, err
 	}
-	if err := fill(config["builtin"].(map[string]any), "builtin", map[string]any{
-		"session_display_name": map[string]any{"when": "never"}, "ask_user": nil, "events": nil,
-	}); err != nil {
+	if err := fill(config["builtin"].(map[string]any), "builtin", builtin); err != nil {
 		return nil, err
 	}
 	return config, nil
@@ -448,7 +445,7 @@ func (a *fakeAPI) publish(r *http.Request, args []string) (int, any) {
 		return 404, notFound
 	}
 	body := decode(r)
-	config, err := publishedConfig(body, a.laterConfigFields)
+	config, err := publishedConfig(body, a.laterConfigFields, a.withoutEventSettings)
 	if err != nil {
 		return 400, errBody("invalid_request", "malformed request body: "+err.Error())
 	}

@@ -42,10 +42,21 @@ type configBody struct {
 }
 
 // publishBody is `PublishAgentVersionBody`: the config with the model
-// provider beside it.
+// provider beside it. It is configBody but for the event settings, which a
+// publish leaves out where they say nothing: the server refuses a field it
+// does not name, and one that names no event setting reads a body without
+// them exactly as one that names them reads their defaults.
 type publishBody struct {
-	ModelProviderID string `json:"model_provider_id"`
-	configBody
+	ModelProviderID string              `json:"model_provider_id"`
+	SystemPrompt    *string             `json:"system_prompt"`
+	Model           json.RawMessage     `json:"model"`
+	MCP             []publishedMCPGrant `json:"mcp"`
+	Skills          []SkillGrant        `json:"skills"`
+	Sandboxes       []SandboxGrant      `json:"sandboxes"`
+	Functions       []FunctionGrant     `json:"functions"`
+	Volume          VolumeConfig        `json:"volume"`
+	Attachments     Attachments         `json:"attachments"`
+	Builtin         publishedBuiltin    `json:"builtin"`
 }
 
 // publishJSON is the publish body with carried beside the config's own
@@ -75,24 +86,48 @@ func (c AgentConfig) publishJSON(carried map[string]json.RawMessage) ([]byte, er
 	return json.Marshal(fields)
 }
 
+// publishBody is the config as a publish sends it: every field of
+// versionBody, each event setting only where it says something.
 func (c AgentConfig) publishBody() (publishBody, error) {
-	model, err := json.Marshal(c.Model)
+	full, err := c.versionBody()
 	if err != nil {
-		return publishBody{}, fmt.Errorf("encode model: %w", err)
+		return publishBody{}, err
+	}
+	mcp := make([]publishedMCPGrant, len(full.MCP))
+	for i, grant := range full.MCP {
+		mcp[i] = grant.published()
 	}
 	return publishBody{
 		ModelProviderID: c.ModelProviderID,
-		configBody: configBody{
-			SystemPrompt: c.SystemPrompt,
-			Model:        model,
-			MCP:          orEmpty(c.MCP),
-			Skills:       orEmpty(c.Skills),
-			Sandboxes:    orEmpty(c.Sandboxes),
-			Functions:    orEmpty(c.Functions),
-			Volume:       c.Volume,
-			Attachments:  c.Attachments,
-			Builtin:      c.Builtin,
-		},
+		SystemPrompt:    full.SystemPrompt,
+		Model:           full.Model,
+		MCP:             mcp,
+		Skills:          full.Skills,
+		Sandboxes:       full.Sandboxes,
+		Functions:       full.Functions,
+		Volume:          full.Volume,
+		Attachments:     full.Attachments,
+		Builtin:         publishedBuiltin(full.Builtin),
+	}, nil
+}
+
+// versionBody is the config as a version answers it: every field in full,
+// the event settings at their defaults included.
+func (c AgentConfig) versionBody() (configBody, error) {
+	model, err := json.Marshal(c.Model)
+	if err != nil {
+		return configBody{}, fmt.Errorf("encode model: %w", err)
+	}
+	return configBody{
+		SystemPrompt: c.SystemPrompt,
+		Model:        model,
+		MCP:          orEmpty(c.MCP),
+		Skills:       orEmpty(c.Skills),
+		Sandboxes:    orEmpty(c.Sandboxes),
+		Functions:    orEmpty(c.Functions),
+		Volume:       c.Volume,
+		Attachments:  c.Attachments,
+		Builtin:      c.Builtin,
 	}, nil
 }
 
@@ -132,14 +167,16 @@ func (v *AgentVersion) AgentConfig() (AgentConfig, Unmanaged, error) {
 }
 
 // unmanaged is what the version's config holds that config, written back
-// out, does not: a version answers every field, so a field the written
-// config lacks is one no type here names.
+// out as a version answers it, does not: a version answers every field, so a
+// field the written config lacks is one no type here names. The comparison
+// is against versionBody, never the publish body, which leaves out fields
+// this provider does type.
 func (v *AgentVersion) unmanaged(config AgentConfig) (Unmanaged, error) {
-	body, err := config.publishBody()
+	body, err := config.versionBody()
 	if err != nil {
 		return Unmanaged{}, err
 	}
-	written, err := json.Marshal(body.configBody)
+	written, err := json.Marshal(body)
 	if err != nil {
 		return Unmanaged{}, err
 	}
@@ -242,7 +279,10 @@ func (c AgentConfig) Canonical() AgentConfig {
 	out.MCP = nil
 	for _, grant := range c.MCP {
 		grant.Tools = nilIfEmpty(grant.Tools)
-		grant.Events = grant.Events.canonical()
+		if grant.DefaultEventPolicy == "" {
+			grant.DefaultEventPolicy = PolicyDeny
+		}
+		grant.Events = nilIfEmpty(grant.Events)
 		out.MCP = append(out.MCP, grant)
 	}
 	out.Skills = nilIfEmpty(slices.Clone(c.Skills))
@@ -602,22 +642,49 @@ const PolicyDeny = "deny"
 // Policy actions, as `PolicyActionBody` spells them.
 var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
 
-// MCPGrant is `McpGrantBody`. A zero Events denies every event.
+// MCPGrant is `McpGrantBody`. DefaultEventPolicy covers every event Events
+// does not name; left empty it is `deny`, which with no rules is what the
+// server reads a grant naming neither as.
 type MCPGrant struct {
-	Name          string      `json:"name"`
-	URL           string      `json:"url"`
-	DefaultPolicy string      `json:"default_policy"`
-	Tools         []ToolRule  `json:"tools"`
-	Events        EventPolicy `json:"events"`
+	Name               string      `json:"name"`
+	URL                string      `json:"url"`
+	DefaultPolicy      string      `json:"default_policy"`
+	Tools              []ToolRule  `json:"tools"`
+	DefaultEventPolicy string      `json:"default_event_policy"`
+	Events             []EventRule `json:"events"`
 }
 
-// MarshalJSON writes a grant naming no tool with an empty list, as a version
-// answers it and as the server takes it.
+// MarshalJSON writes the grant in full, as a version answers it: no tool and
+// no event rule are empty lists, and the default event policy is spelled out.
 func (g MCPGrant) MarshalJSON() ([]byte, error) {
 	type body MCPGrant
 	written := body(g)
 	written.Tools = orEmpty(g.Tools)
+	if written.DefaultEventPolicy == "" {
+		written.DefaultEventPolicy = PolicyDeny
+	}
+	written.Events = orEmpty(g.Events)
 	return json.Marshal(written)
+}
+
+// publishedMCPGrant is an MCPGrant as a publish sends it: without a default
+// event policy of `deny`, and without an empty list of event rules.
+type publishedMCPGrant struct {
+	Name               string      `json:"name"`
+	URL                string      `json:"url"`
+	DefaultPolicy      string      `json:"default_policy"`
+	Tools              []ToolRule  `json:"tools"`
+	DefaultEventPolicy string      `json:"default_event_policy,omitempty"`
+	Events             []EventRule `json:"events,omitempty"`
+}
+
+func (g MCPGrant) published() publishedMCPGrant {
+	written := publishedMCPGrant(g)
+	written.Tools = orEmpty(g.Tools)
+	if written.DefaultEventPolicy == PolicyDeny {
+		written.DefaultEventPolicy = ""
+	}
+	return written
 }
 
 // ToolRule is `ToolRuleBody`.
@@ -626,37 +693,10 @@ type ToolRule struct {
 	Policy string `json:"policy"`
 }
 
-// EventPolicy is `EventPolicyBody`: which of a server's events a session may
-// subscribe to. DefaultPolicy covers every event Events does not name; left
-// empty it is `deny`, which with no rules is what the server reads a grant
-// without an event policy as.
-type EventPolicy struct {
-	DefaultPolicy string      `json:"default_policy"`
-	Events        []EventRule `json:"events"`
-}
-
 // EventRule is `EventRuleBody`.
 type EventRule struct {
 	Name   string `json:"name"`
 	Policy string `json:"policy"`
-}
-
-// canonical spells out the default policy and folds an empty rule list to
-// nil.
-func (p EventPolicy) canonical() EventPolicy {
-	if p.DefaultPolicy == "" {
-		p.DefaultPolicy = PolicyDeny
-	}
-	p.Events = nilIfEmpty(p.Events)
-	return p
-}
-
-// MarshalJSON writes the policy in full, as a version answers it.
-func (p EventPolicy) MarshalJSON() ([]byte, error) {
-	type body EventPolicy
-	written := body(p.canonical())
-	written.Events = orEmpty(p.Events)
-	return json.Marshal(written)
 }
 
 // SkillGrant is `SkillGrantBody`. A nil Version is `latest`.
@@ -1075,7 +1115,7 @@ type BuiltinGrants struct {
 }
 
 // EventsGrant is `EventsGrantBody`: the agent may subscribe its session to
-// the events its MCP servers offer, each under that server's EventPolicy. It
+// the events its MCP servers offer, each under that server's event policy. It
 // has no settings of its own.
 type EventsGrant struct{}
 
@@ -1089,16 +1129,34 @@ type builtinGrantsJSON struct {
 	Events             *EventsGrant         `json:"events"`
 }
 
-func (b BuiltinGrants) MarshalJSON() ([]byte, error) {
+func (b BuiltinGrants) body() builtinGrantsJSON {
 	when := b.SessionDisplayName
 	if when == "" {
 		when = DisplayNameNever
 	}
-	return json.Marshal(builtinGrantsJSON{
+	return builtinGrantsJSON{
 		SessionDisplayName: displayNameGrantJSON{When: when},
 		AskUser:            b.AskUser,
 		Events:             b.Events,
-	})
+	}
+}
+
+// MarshalJSON writes the grants in full, as a version answers them: no
+// events grant is null.
+func (b BuiltinGrants) MarshalJSON() ([]byte, error) {
+	return json.Marshal(b.body())
+}
+
+// publishedBuiltin is BuiltinGrants as a publish sends them: without the
+// events grant where there is none.
+type publishedBuiltin BuiltinGrants
+
+func (b publishedBuiltin) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		SessionDisplayName displayNameGrantJSON `json:"session_display_name"`
+		AskUser            *AskUserGrant        `json:"ask_user"`
+		Events             *EventsGrant         `json:"events,omitempty"`
+	}(BuiltinGrants(b).body()))
 }
 
 func (b *BuiltinGrants) UnmarshalJSON(data []byte) error {

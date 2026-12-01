@@ -209,7 +209,7 @@ func TestAFullConfigReadsBackAsWritten(t *testing.T) {
 }
 
 // eventsAgentHCL is an agent reaching one MCP server, carrying the server's
-// event policy line and the built-in grants line given.
+// event settings and the built-in grants line given.
 func eventsAgentHCL(policy, builtin string) string {
 	return fmt.Sprintf(`
 resource "subako_agent" "a" {
@@ -229,16 +229,22 @@ resource "subako_agent" "a" {
 }
 
 // checkLatestEvents compares the event settings of the newest version's
-// config, as JSON: its one MCP grant's policy, and the built-in grant.
-func checkLatestEvents(api *fakeAPI, policy, grant string) resource.TestCheckFunc {
+// config, as JSON: its one MCP grant's default policy and rules, and the
+// built-in grant.
+func checkLatestEvents(api *fakeAPI, policy, rules, grant string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		config, err := latestConfig(api, s)
 		if err != nil {
 			return err
 		}
-		got, _ := json.Marshal(config["mcp"].([]any)[0].(map[string]any)["events"])
+		server := config["mcp"].([]any)[0].(map[string]any)
+		got, _ := json.Marshal(server["default_event_policy"])
 		if string(got) != policy {
-			return fmt.Errorf("the version holds mcp[0].events %s, want %s", got, policy)
+			return fmt.Errorf("the version holds mcp[0].default_event_policy %s, want %s", got, policy)
+		}
+		got, _ = json.Marshal(server["events"])
+		if string(got) != rules {
+			return fmt.Errorf("the version holds mcp[0].events %s, want %s", got, rules)
 		}
 		got, _ = json.Marshal(config["builtin"].(map[string]any)["events"])
 		if string(got) != grant {
@@ -255,9 +261,14 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 	api, server := newFakeAPI(t)
 	head := providerBlock(server.URL, api.workspaceID)
 	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
-	policy := func(name string) tfjsonpath.Path {
-		return tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey("events").AtMapKey(name)
+	setting := func(name string) tfjsonpath.Path {
+		return tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey(name)
 	}
+	written := `    default_event_policy = "require_approval"
+    events = [
+      { name = "push", policy = "allow" },
+      { name = "issue.opened", policy = "deny" },
+    ]`
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -268,31 +279,26 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				Config: head + eventsAgentHCL("", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 1),
-					checkLatestEvents(api, `{"default_policy":"deny","events":[]}`, `null`),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue("subako_agent.a", policy("default_policy"), knownvalue.StringExact("deny")),
-					statecheck.ExpectKnownValue("subako_agent.a", policy("events"), knownvalue.ListExact([]knownvalue.Check{})),
+					statecheck.ExpectKnownValue("subako_agent.a", setting("default_event_policy"), knownvalue.StringExact("deny")),
+					statecheck.ExpectKnownValue("subako_agent.a", setting("events"), knownvalue.ListExact([]knownvalue.Check{})),
 					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"), knownvalue.Null()),
 				},
 			},
 			{
-				Config:           head + eventsAgentHCL(`    events = { default_policy = "deny" }`, `  builtin = {}`),
+				Config: head + eventsAgentHCL(`    default_event_policy = "deny"
+    events               = []`, `  builtin = {}`),
 				ConfigPlanChecks: emptyPlan,
 				Check:            checkVersionCount(api, 1),
 			},
 			{
-				Config: head + eventsAgentHCL(`    events = {
-      default_policy = "require_approval"
-      events = [
-        { name = "push", policy = "allow" },
-        { name = "issue.opened", policy = "deny" },
-      ]
-    }`, `  builtin = { events = {} }`),
+				Config: head + eventsAgentHCL(written, `  builtin = { events = {} }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 2),
-					checkLatestEvents(api, `{"default_policy":"require_approval","events":[`+
-						`{"name":"push","policy":"allow"},{"name":"issue.opened","policy":"deny"}]}`, `{}`),
+					checkLatestEvents(api, `"require_approval"`,
+						`[{"name":"push","policy":"allow"},{"name":"issue.opened","policy":"deny"}]`, `{}`),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"),
@@ -300,13 +306,7 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				},
 			},
 			{
-				Config: head + eventsAgentHCL(`    events = {
-      default_policy = "require_approval"
-      events = [
-        { name = "push", policy = "allow" },
-        { name = "issue.opened", policy = "deny" },
-      ]
-    }`, `  builtin = { events = {} }`),
+				Config:           head + eventsAgentHCL(written, `  builtin = { events = {} }`),
 				ConfigPlanChecks: emptyPlan,
 				Check:            checkVersionCount(api, 2),
 			},
@@ -319,7 +319,7 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				Config: head + eventsAgentHCL("", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 3),
-					checkLatestEvents(api, `{"default_policy":"deny","events":[]}`, `null`),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
 				),
 			},
 		},
@@ -334,7 +334,7 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 	head := providerBlock(server.URL, api.workspaceID)
 	granted := `  builtin = { events = {} }
   system_prompt = %q`
-	allowed := `    events = { default_policy = "allow" }`
+	allowed := `    default_event_policy = "allow"`
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -346,14 +346,12 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 				// Granted elsewhere, so the plan puts the version back.
 				PreConfig: editLatestConfig(api, func(config map[string]any) {
 					config["builtin"].(map[string]any)["events"] = map[string]any{}
-					config["mcp"].([]any)[0].(map[string]any)["events"] = map[string]any{
-						"default_policy": "allow", "events": []any{},
-					}
+					config["mcp"].([]any)[0].(map[string]any)["default_event_policy"] = "allow"
 				}),
 				Config: head + eventsAgentHCL("", fmt.Sprintf(`  system_prompt = %q`, "be brief")),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 2),
-					checkLatestEvents(api, `{"default_policy":"deny","events":[]}`, `null`),
+					checkLatestEvents(api, `"deny"`, `[]`, `null`),
 				),
 			},
 			{
@@ -365,9 +363,48 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 4),
 					checkLatestConfig(api, "system_prompt", "be thorough"),
-					checkLatestEvents(api, `{"default_policy":"allow","events":[]}`, `{}`),
+					checkLatestEvents(api, `"allow"`, `[]`, `{}`),
 				),
 			},
+		},
+	})
+}
+
+// A configuration whose event settings say nothing publishes to a server
+// whose agent config names none, and reads back as the same plan; one that
+// sets any is refused by that server.
+func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) {
+	api, server := newFakeAPI(t)
+	api.withoutEventSettings = true
+	head := providerBlock(server.URL, api.workspaceID)
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	refused := regexp.MustCompile("unknown field")
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config: head + eventsAgentHCL("", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 1),
+					checkLatestEvents(api, `null`, `null`, `null`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a",
+						tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey("default_event_policy"), knownvalue.StringExact("deny")),
+				},
+			},
+			{
+				Config: head + eventsAgentHCL(`    default_event_policy = "deny"
+    events               = []`, `  builtin = {}`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 1),
+			},
+			{Config: head + eventsAgentHCL(`    default_event_policy = "allow"`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow" }]`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
 		},
 	})
 }

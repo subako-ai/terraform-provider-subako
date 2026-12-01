@@ -90,9 +90,7 @@ resource "subako_agent" "release" {
       { name = "merge_pull_request", policy = "require_approval" },
       { name = "delete_repository", policy = "deny" },
     ]
-    events = {
-      default_policy = "require_approval"
-    }
+    default_event_policy = "require_approval"
   }]
 
   skills = [{
