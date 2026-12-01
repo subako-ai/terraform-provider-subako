@@ -992,11 +992,11 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
 		"an event policy the server does not spell": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", events = { default_policy = "ask" } }]`),
 			`default_policy`},
-		"an event rule naming no event": {agentHCL(anthropicModelHCL + `
+		"an event rule with a policy the server does not spell": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{
     name = "gh", url = "https://x", default_policy = "allow"
-    events = { default_policy = "deny", events = [{ name = "", policy = "allow" }] }
-  }]`), `1 and 200 characters, got: 0`},
+    events = { default_policy = "deny", events = [{ name = "push", policy = "ask" }] }
+  }]`), `policy`},
 		"a bad grant name": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "Bad Name", url = "https://x", default_policy = "allow" }]`),
 			`lowercase alphanumeric`},

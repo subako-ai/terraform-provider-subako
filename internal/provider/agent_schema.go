@@ -144,7 +144,6 @@ func eventPolicyAttribute() schema.SingleNestedAttribute {
 						"name": schema.StringAttribute{
 							Required:    true,
 							Description: "The event's name, exactly as the server reports it.",
-							Validators:  []validator.String{charsBetween(1, 200)},
 						},
 						"policy": schema.StringAttribute{Required: true, Validators: oneOf(client.PolicyActions)},
 					},

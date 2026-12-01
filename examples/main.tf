@@ -91,8 +91,7 @@ resource "subako_agent" "release" {
       { name = "delete_repository", policy = "deny" },
     ]
     events = {
-      default_policy = "deny"
-      events         = [{ name = "push", policy = "allow" }]
+      default_policy = "require_approval"
     }
   }]
 

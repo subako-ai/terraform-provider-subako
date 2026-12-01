@@ -165,12 +165,12 @@ event:
 
 ```hcl
 mcp_servers = [{
-  name           = "github"
-  url            = "https://api.githubcopilot.com/mcp/"
+  name           = "pager"
+  url            = "https://pager.example.com/mcp"
   default_policy = "allow"
   events = {
     default_policy = "deny"
-    events         = [{ name = "push", policy = "allow" }]
+    events         = [{ name = "incident.created", policy = "allow" }]
   }
 }]
 
