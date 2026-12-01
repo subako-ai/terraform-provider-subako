@@ -176,8 +176,8 @@ func warnUnmanaged(diags *diag.Diagnostics, id string, unmanaged client.Unmanage
 	if len(unmanaged.Nested) == 0 {
 		detail += "A change to the agent's config leaves them as they are. Upgrade the provider to manage them."
 	} else {
-		detail += "A change to the agent's config cannot be applied until the provider is upgraded: publishing would drop " +
-			strings.Join(unmanaged.Nested, ", ") + "."
+		detail += "A change to the agent's config publishes a version without " + strings.Join(unmanaged.Nested, ", ") +
+			", so each is set back to what the API reads a version without it as. Upgrade the provider to manage them."
 	}
 	diags.AddWarning("Agent settings the provider does not manage", detail)
 }
@@ -194,9 +194,10 @@ func (r *agentResource) publish(ctx context.Context, id string, config client.Ag
 }
 
 // republish replaces the config of an agent that may hold a version already.
-// A publish replaces the whole config, so what the latest version holds that
-// this provider has no type for is sent back as it was read, and a version
-// holding something that cannot be sent back is left alone.
+// A publish replaces the whole config, so a field of the config the latest
+// version holds that this provider has no type for is sent back as it was
+// read. One inside a setting the provider rebuilds cannot be sent back: the
+// new version is published without it, which the read before it warned of.
 func (r *agentResource) republish(ctx context.Context, id string, config client.AgentConfig) step {
 	return step{
 		action: "publish agent " + id + " version",
@@ -210,12 +211,6 @@ func (r *agentResource) republish(ctx context.Context, id string, config client.
 				_, unmanaged, err := latest.AgentConfig()
 				if err != nil {
 					return err
-				}
-				if len(unmanaged.Nested) > 0 {
-					return fmt.Errorf(
-						"the latest version holds settings this version of the provider does not manage, which publishing would drop: %s; upgrade the provider",
-						strings.Join(unmanaged.Nested, ", "),
-					)
 				}
 				carried = unmanaged.Fields
 			}

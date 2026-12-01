@@ -463,11 +463,11 @@ func editLatestConfig(api *fakeAPI, edit func(config map[string]any)) func() {
 	}
 }
 
-// A setting the provider has no type for does not stop a read. One of the
-// config's own is sent back with the next publish as it was read; one inside
-// a setting the provider rebuilds cannot be, so that publish is refused
-// rather than made without it.
-func TestASettingTheProviderDoesNotManageIsKeptOrThePublishRefused(t *testing.T) {
+// A setting the provider has no type for stops neither a read nor a publish.
+// One of the config's own is sent back with the next publish as it was read;
+// one inside a setting the provider rebuilds cannot be, so the next version
+// is published without it.
+func TestASettingTheProviderDoesNotManageIsKeptOrLeftOut(t *testing.T) {
 	api, server := newFakeAPI(t)
 	api.laterConfigFields = map[string]any{"memory": map[string]any{"type": "disabled"}}
 	head := providerBlock(server.URL, api.workspaceID)
@@ -506,17 +506,22 @@ func TestASettingTheProviderDoesNotManageIsKeptOrThePublishRefused(t *testing.T)
 				},
 			},
 			{
-				Config:      head + minimalAgentHCL("be exact", ""),
-				ExpectError: regexp.MustCompile(`(?s)publishing would drop.*volume\.scratch`),
-			},
-			{
-				// The scratch root goes, as an upgraded provider's publish
-				// would have it, so the agent can be destroyed as it stands.
-				PreConfig: editLatestConfig(api, func(config map[string]any) {
-					delete(config["volume"].(map[string]any), "scratch")
-				}),
-				Config: head + minimalAgentHCL("be thorough", ""),
-				Check:  checkVersionCount(api, 2),
+				Config: head + minimalAgentHCL("be exact", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 3),
+					checkLatestConfig(api, "system_prompt", "be exact"),
+					checkLatestConfig(api, "memory", map[string]any{"type": "enabled"}),
+					func(s *terraform.State) error {
+						config, err := latestConfig(api, s)
+						if err != nil {
+							return err
+						}
+						if _, held := config["volume"].(map[string]any)["scratch"]; held {
+							return fmt.Errorf("the version still holds volume.scratch")
+						}
+						return nil
+					},
+				),
 			},
 		},
 	})
