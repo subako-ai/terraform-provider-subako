@@ -38,7 +38,10 @@ type fakeAPI struct {
 	oauthClients map[string]map[string]any
 	oauthSecrets map[string][]map[string]any
 	vaults       map[string]*fakeVault
-	providers    map[string]*fakeProvider
+	// federationRules holds each rule as the server answers it; a disabled
+	// one stays, with its disabled_at set.
+	federationRules map[string]map[string]any
+	providers       map[string]*fakeProvider
 	// apiKeys records the model provider key each provider holds, by
 	// provider id.
 	apiKeys map[string]string
@@ -89,19 +92,20 @@ type fakeProvider struct {
 func newFakeAPI(t *testing.T) (*fakeAPI, *httptest.Server) {
 	t.Helper()
 	api := &fakeAPI{
-		bearer:       "sbk_ak_test",
-		workspaceID:  newID(),
-		agents:       map[string]*fakeAgent{},
-		skills:       map[string]*fakeSkill{},
-		functions:    map[string]*fakeFunction{},
-		oauthClients: map[string]map[string]any{},
-		oauthSecrets: map[string][]map[string]any{},
-		vaults:       map[string]*fakeVault{},
-		providers:    map[string]*fakeProvider{},
-		apiKeys:      map[string]string{},
-		keyRotations: map[string]int{},
-		authUpdates:  map[string]int{},
-		secrets:      map[string]map[string]any{},
+		bearer:          "sbk_ak_test",
+		workspaceID:     newID(),
+		agents:          map[string]*fakeAgent{},
+		skills:          map[string]*fakeSkill{},
+		functions:       map[string]*fakeFunction{},
+		oauthClients:    map[string]map[string]any{},
+		oauthSecrets:    map[string][]map[string]any{},
+		vaults:          map[string]*fakeVault{},
+		federationRules: map[string]map[string]any{},
+		providers:       map[string]*fakeProvider{},
+		apiKeys:         map[string]string{},
+		keyRotations:    map[string]int{},
+		authUpdates:     map[string]int{},
+		secrets:         map[string]map[string]any{},
 	}
 	api.providers[platformProviderID] = &fakeProvider{Body: map[string]any{
 		"type": "platform", "id": platformProviderID, "format": "anthropic",
@@ -175,6 +179,9 @@ var routes = []route{
 	on("PATCH", "/v1/model-providers/"+seg, (*fakeAPI).updateProvider),
 	on("DELETE", "/v1/model-providers/"+seg, (*fakeAPI).deleteProvider),
 	on("GET", "/v1/workload-identity", (*fakeAPI).getWorkloadIdentity),
+	on("POST", "/v1/federation-rules", (*fakeAPI).createFederationRule),
+	on("GET", "/v1/federation-rules/"+seg, (*fakeAPI).getFederationRule),
+	on("DELETE", "/v1/federation-rules/"+seg, (*fakeAPI).disableFederationRule),
 }
 
 func errBody(code, message string) map[string]any {
@@ -1098,4 +1105,52 @@ func (a *fakeAPI) deleteProvider(_ *http.Request, args []string) (int, any) {
 	}
 	delete(a.providers, args[0])
 	return 204, nil
+}
+
+func (a *fakeAPI) createFederationRule(r *http.Request, _ []string) (int, any) {
+	body := decode(r)
+	conditions, ok := body["conditions"].([]any)
+	if !ok || len(conditions) == 0 {
+		return 400, errBody("invalid_request", "at least one condition is required")
+	}
+	jwks, ok := body["jwks"].(map[string]any)
+	if !ok {
+		jwks = map[string]any{"type": "discovery"}
+	}
+	ttl, ok := body["token_ttl_seconds"]
+	if !ok {
+		ttl = 3600
+	}
+	replay, ok := body["replay_check"]
+	if !ok {
+		replay = true
+	}
+	id := newID()
+	a.federationRules[id] = map[string]any{
+		"id": id, "workspace_id": a.workspaceID, "label": body["label"], "issuer": body["issuer"],
+		"jwks": jwks, "audience": body["audience"], "conditions": conditions,
+		"permissions": body["permissions"], "token_ttl_seconds": ttl, "replay_check": replay,
+		"created_by": newID(), "created_at": "2026-01-01T00:00:00Z", "disabled_at": nil,
+		"last_used_at": nil, "last_failure": nil,
+	}
+	return 201, map[string]any{"id": id}
+}
+
+func (a *fakeAPI) getFederationRule(_ *http.Request, args []string) (int, any) {
+	rule, ok := a.federationRules[args[0]]
+	if !ok {
+		return 404, notFound
+	}
+	return 200, rule
+}
+
+func (a *fakeAPI) disableFederationRule(_ *http.Request, args []string) (int, any) {
+	rule, ok := a.federationRules[args[0]]
+	if !ok {
+		return 404, notFound
+	}
+	if rule["disabled_at"] == nil {
+		rule["disabled_at"] = "2026-01-02T00:00:00Z"
+	}
+	return 200, rule
 }

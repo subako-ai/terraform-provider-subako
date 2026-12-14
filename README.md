@@ -106,6 +106,7 @@ configuration cannot spend credit.
 | `subako_vault` | A vault an agent's sessions draw credentials from |
 | `subako_vault_credential` | One credential in a vault: for an MCP server, or headers sent to HTTP origins |
 | `subako_oauth_client` | An OAuth client you created at a provider, which vault credentials connect through |
+| `subako_federation_rule` | Trust in an outside OpenID Connect issuer, whose tokens a workload exchanges for a Subako token |
 
 | Data source | Reads |
 | --- | --- |
@@ -326,6 +327,35 @@ Before a provider is connected, and whenever its `auth` changes, Subako checks
 that the account trusts this workspace and no other, and refuses the apply if
 it does not. A change of `auth` -- a key for a role, a new role -- is made in
 place: the provider keeps its id.
+
+### A federation rule lets a workload in without a key
+
+A workload that already holds an OpenID Connect ID token -- a GitHub Actions
+job, a Google Cloud service, a Kubernetes pod -- exchanges it at
+`/oauth/token` for a short-lived token, under a rule naming who may:
+
+```hcl
+resource "subako_federation_rule" "deploy" {
+  label    = "deploy from main"
+  issuer   = "https://token.actions.githubusercontent.com"
+  audience = "https://api.us.cloud.subako.ai"
+  conditions = [
+    { type = "equals", claim = ["repository"], value = "acme/app" },
+    { type = "equals", claim = ["ref"], value = "refs/heads/main" },
+  ]
+  permissions = ["agent.read", "session.create"]
+}
+```
+
+Every condition must pass. Pin the subject, or a claim naming your account,
+organization, or repository, so that no one else's tokens from the same issuer
+pass. `jwks_url` or `jwks_inline` names the issuer's keys when its discovery
+document is elsewhere or Subako cannot reach it.
+
+A rule cannot be edited, so any change replaces it, and the workload must use
+the new `id`. Destroying a rule disables it, and the tokens it issued stop
+working at once. Rules are managed with a signed-in user's credential: an API
+key is refused.
 
 ### Secrets stay out of your state
 
