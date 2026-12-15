@@ -229,9 +229,9 @@ resource "subako_agent" "a" {
 }
 
 // checkLatestEvents compares the event settings of the newest version's
-// config, as JSON: its one MCP grant's default policy and rules, and the
-// built-in grant.
-func checkLatestEvents(api *fakeAPI, policy, rules, grant string) resource.TestCheckFunc {
+// config, as JSON: its one MCP grant's default policy, default limit and
+// rules, and the built-in grant.
+func checkLatestEvents(api *fakeAPI, policy, limit, rules, grant string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
 		config, err := latestConfig(api, s)
 		if err != nil {
@@ -241,6 +241,10 @@ func checkLatestEvents(api *fakeAPI, policy, rules, grant string) resource.TestC
 		got, _ := json.Marshal(server["default_event_policy"])
 		if string(got) != policy {
 			return fmt.Errorf("the version holds mcp[0].default_event_policy %s, want %s", got, policy)
+		}
+		got, _ = json.Marshal(server["default_max_events"])
+		if string(got) != limit {
+			return fmt.Errorf("the version holds mcp[0].default_max_events %s, want %s", got, limit)
 		}
 		got, _ = json.Marshal(server["events"])
 		if string(got) != rules {
@@ -265,8 +269,9 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 		return tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey(name)
 	}
 	written := `    default_event_policy = "require_approval"
+    default_max_events   = { at_most = { count = 50 } }
     events = [
-      { name = "push", policy = "allow" },
+      { name = "push", policy = "allow", max_events = { unlimited = {} } },
       { name = "issue.opened", policy = "deny" },
     ]`
 
@@ -279,12 +284,13 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				Config: head + eventsAgentHCL("", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 1),
-					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+					checkLatestEvents(api, `"deny"`, `null`, `[]`, `null`),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("subako_agent.a", setting("default_event_policy"), knownvalue.StringExact("deny")),
 					statecheck.ExpectKnownValue("subako_agent.a", setting("events"), knownvalue.ListExact([]knownvalue.Check{})),
 					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("subako_agent.a", setting("default_max_events"), knownvalue.Null()),
 				},
 			},
 			{
@@ -297,12 +303,17 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				Config: head + eventsAgentHCL(written, `  builtin = { events = {} }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 2),
-					checkLatestEvents(api, `"require_approval"`,
-						`[{"name":"push","policy":"allow"},{"name":"issue.opened","policy":"deny"}]`, `{}`),
+					checkLatestEvents(api, `"require_approval"`, `{"count":50,"kind":"at_most"}`,
+						`[{"max_events":{"kind":"unlimited"},"name":"push","policy":"allow"},{"name":"issue.opened","policy":"deny"}]`, `{}`),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("events"),
 						knownvalue.MapExact(map[string]knownvalue.Check{})),
+					statecheck.ExpectKnownValue("subako_agent.a", setting("default_max_events"),
+						knownvalue.ObjectExact(map[string]knownvalue.Check{
+							"at_most":   knownvalue.ObjectExact(map[string]knownvalue.Check{"count": knownvalue.Int64Exact(50)}),
+							"unlimited": knownvalue.Null(),
+						})),
 				},
 			},
 			{
@@ -319,7 +330,7 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 				Config: head + eventsAgentHCL("", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 3),
-					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+					checkLatestEvents(api, `"deny"`, `null`, `[]`, `null`),
 				),
 			},
 		},
@@ -334,7 +345,8 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 	head := providerBlock(server.URL, api.workspaceID)
 	granted := `  builtin = { events = {} }
   system_prompt = %q`
-	allowed := `    default_event_policy = "allow"`
+	allowed := `    default_event_policy = "allow"
+    default_max_events   = { unlimited = {} }`
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -347,11 +359,12 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 				PreConfig: editLatestConfig(api, func(config map[string]any) {
 					config["builtin"].(map[string]any)["events"] = map[string]any{}
 					config["mcp"].([]any)[0].(map[string]any)["default_event_policy"] = "allow"
+					config["mcp"].([]any)[0].(map[string]any)["default_max_events"] = map[string]any{"kind": "unlimited"}
 				}),
 				Config: head + eventsAgentHCL("", fmt.Sprintf(`  system_prompt = %q`, "be brief")),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 2),
-					checkLatestEvents(api, `"deny"`, `[]`, `null`),
+					checkLatestEvents(api, `"deny"`, `null`, `[]`, `null`),
 				),
 			},
 			{
@@ -363,7 +376,7 @@ func TestAVersionHoldingEventSettingsIsRepublished(t *testing.T) {
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 4),
 					checkLatestConfig(api, "system_prompt", "be thorough"),
-					checkLatestEvents(api, `"allow"`, `[]`, `{}`),
+					checkLatestEvents(api, `"allow"`, `{"kind":"unlimited"}`, `[]`, `{}`),
 				),
 			},
 		},
@@ -389,7 +402,7 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
 				Config: head + eventsAgentHCL("", ""),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 1),
-					checkLatestEvents(api, `null`, `null`, `null`),
+					checkLatestEvents(api, `null`, `null`, `null`, `null`),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("subako_agent.a",
@@ -402,8 +415,9 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
 				ConfigPlanChecks: emptyPlan,
 				Check:            checkVersionCount(api, 1),
 			},
-			{Config: head + eventsAgentHCL(`    default_event_policy = "allow"`, ""), ExpectError: refused},
-			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow" }]`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    default_event_policy = "allow"
+    default_max_events   = { unlimited = {} }`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow", max_events = { unlimited = {} } }]`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
 		},
 	})

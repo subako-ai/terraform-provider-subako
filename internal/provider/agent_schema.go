@@ -102,9 +102,41 @@ func defaultPolicyAttribute(applies string) schema.StringAttribute {
 }
 
 var eventRuleType = types.ObjectType{AttrTypes: map[string]attr.Type{
-	"name":   types.StringType,
-	"policy": types.StringType,
+	"name":       types.StringType,
+	"policy":     types.StringType,
+	"max_events": eventLimitType,
 }}
+
+// eventLimitType is `EventLimitBody`.
+var eventLimitType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	client.EventLimitUnlimited: emptyObjectType,
+	client.EventLimitAtMost:    types.ObjectType{AttrTypes: map[string]attr.Type{"count": types.Int64Type}},
+}}
+
+// CODESYNC(mcp-event-limit-max)
+// maxEventCount is what the server's limit of events is: a nonzero u32.
+const maxEventCount = 4294967295
+
+// eventLimitAttribute is how many of an event a subscription brings.
+// eventLimitStated holds it to being set exactly where the policy beside it
+// lets a session subscribe.
+func eventLimitAttribute(description string) schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional: true,
+		Description: description + " A subscription brings that many events before a person speaks again, " +
+			"as exactly one of `at_most` and `unlimited`.",
+		Validators: []validator.Object{exactlyOneVariant()},
+		Attributes: map[string]schema.Attribute{
+			client.EventLimitAtMost: variant("Up to `count` events, after which the subscription ends.", map[string]schema.Attribute{
+				"count": schema.Int64Attribute{
+					Required:   true,
+					Validators: []validator.Int64{int64validator.Between(1, maxEventCount)},
+				},
+			}),
+			client.EventLimitUnlimited: emptyVariant("Every event, for as long as the subscription lasts."),
+		},
+	}
+}
 
 // defaultEventPolicyAttribute is an MCP grant's `default_event_policy`.
 func defaultEventPolicyAttribute() schema.StringAttribute {
@@ -113,7 +145,8 @@ func defaultEventPolicyAttribute() schema.StringAttribute {
 		Computed: true,
 		Description: "Which of the server's events a session may subscribe to, where the agent holds " +
 			"`builtin.events`: applies to every event `events` does not name, including one the server " +
-			"adds after this version is published. Defaults to `deny`.",
+			"adds after this version is published. Defaults to `deny`. Where it is not `deny`, " +
+			"`default_max_events` must be set.",
 		Default:    stringdefault.StaticString(client.PolicyDeny),
 		Validators: oneOf(client.PolicyActions),
 	}
@@ -123,17 +156,21 @@ func defaultEventPolicyAttribute() schema.StringAttribute {
 // are.
 func eventsAttribute() schema.ListNestedAttribute {
 	return schema.ListNestedAttribute{
-		Optional:    true,
-		Computed:    true,
-		Description: "Per-event policies. An event not named here takes `default_event_policy`.",
-		Default:     emptyList(eventRuleType),
+		Optional: true,
+		Computed: true,
+		Description: "Per-event policies. An event not named here takes `default_event_policy` and " +
+			"`default_max_events`; one named here takes only its own rule's.",
+		Default: emptyList(eventRuleType),
 		NestedObject: schema.NestedAttributeObject{
+			Validators: []validator.Object{eventLimitStated("policy", "max_events")},
 			Attributes: map[string]schema.Attribute{
 				"name": schema.StringAttribute{
 					Required:    true,
 					Description: "The event's name, exactly as the server reports it.",
 				},
 				"policy": schema.StringAttribute{Required: true, Validators: oneOf(client.PolicyActions)},
+				"max_events": eventLimitAttribute("The event's limit: required where `policy` is not `deny`, " +
+					"and refused where it is."),
 			},
 		},
 	}
@@ -227,6 +264,7 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 		Description: "MCP servers the agent may reach, each under a tool policy and an event policy.",
 		Default:     emptyList(mcpServerType),
 		NestedObject: schema.NestedAttributeObject{
+			Validators: []validator.Object{eventLimitStated("default_event_policy", "default_max_events")},
 			Attributes: map[string]schema.Attribute{
 				"name": schema.StringAttribute{
 					Required:    true,
@@ -237,7 +275,9 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 				"default_policy":       defaultPolicyAttribute("the server adds after this version is published"),
 				"tools":                toolsAttribute(),
 				"default_event_policy": defaultEventPolicyAttribute(),
-				"events":               eventsAttribute(),
+				"default_max_events": eventLimitAttribute("The limit of every event `default_event_policy` " +
+					"covers: required where that policy is not `deny`, and refused where it is."),
+				"events": eventsAttribute(),
 			},
 		},
 	}
@@ -249,6 +289,7 @@ var mcpServerType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"default_policy":       types.StringType,
 	"tools":                types.ListType{ElemType: toolRuleType},
 	"default_event_policy": types.StringType,
+	"default_max_events":   eventLimitType,
 	"events":               types.ListType{ElemType: eventRuleType},
 }}
 
@@ -688,5 +729,49 @@ func (variantValidator) ValidateObject(_ context.Context, req validator.ObjectRe
 	default:
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Attribute Combination",
 			fmt.Sprintf("Only one of %s may be set, got %s.", strings.Join(names, ", "), strings.Join(set, " and ")))
+	}
+}
+
+// eventLimitStated holds an object's limit of events, its attribute limit,
+// to being set exactly where its policy, its attribute policy, lets a session
+// subscribe: a policy left out is `deny`.
+func eventLimitStated(policy, limit string) validator.Object {
+	return eventLimitValidator{policy: policy, limit: limit}
+}
+
+type eventLimitValidator struct {
+	policy, limit string
+}
+
+func (v eventLimitValidator) Description(context.Context) string {
+	return fmt.Sprintf("%s must be set exactly where %s is not %s", v.limit, v.policy, client.PolicyDeny)
+}
+
+func (v eventLimitValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v eventLimitValidator) ValidateObject(_ context.Context, req validator.ObjectRequest, resp *validator.ObjectResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	attributes := req.ConfigValue.Attributes()
+	policy, limit := attributes[v.policy], attributes[v.limit]
+	if policy == nil || limit == nil || policy.IsUnknown() || limit.IsUnknown() {
+		return
+	}
+	action := client.PolicyDeny
+	if spelled, ok := policy.(types.String); ok && !spelled.IsNull() {
+		action = spelled.ValueString()
+	}
+	at := req.Path.AtName(v.limit)
+	switch {
+	case action != client.PolicyDeny && limit.IsNull():
+		resp.Diagnostics.AddAttributeError(at, "Missing Attribute Configuration",
+			fmt.Sprintf("%s must be set where %s is %q: `{ at_most = { count = N } }` or `{ unlimited = {} }`.",
+				v.limit, v.policy, action))
+	case action == client.PolicyDeny && !limit.IsNull():
+		resp.Diagnostics.AddAttributeError(at, "Invalid Attribute Combination",
+			fmt.Sprintf("%s cannot be set where %s is %q: a denied event has no limit.", v.limit, v.policy, action))
 	}
 }

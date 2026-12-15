@@ -91,6 +91,7 @@ resource "subako_agent" "release" {
       { name = "delete_repository", policy = "deny" },
     ]
     default_event_policy = "require_approval"
+    default_max_events   = { at_most = { count = 20 } }
   }]
 
   skills = [{

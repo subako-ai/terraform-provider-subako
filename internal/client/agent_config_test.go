@@ -21,8 +21,8 @@ const versionConfig = `{
 	},
 	"mcp": [{
 		"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}],
-		"default_event_policy": "require_approval", "events": [
-			{"name": "push", "policy": "allow"},
+		"default_event_policy": "require_approval", "default_max_events": {"kind": "at_most", "count": 50}, "events": [
+			{"name": "push", "policy": "allow", "max_events": {"kind": "unlimited"}},
 			{"name": "issue.opened", "policy": "deny"}
 		]
 	}],
@@ -65,8 +65,8 @@ func fullConfig() AgentConfig {
 		},
 		MCP: []MCPGrant{{Name: "gh", URL: "https://mcp", DefaultPolicy: "require_approval",
 			Tools:              []ToolRule{{Name: "t", Policy: "deny"}},
-			DefaultEventPolicy: "require_approval", Events: []EventRule{
-				{Name: "push", Policy: "allow"}, {Name: "issue.opened", Policy: "deny"},
+			DefaultEventPolicy: "require_approval", DefaultMaxEvents: AtMostEvents{Count: 50}, Events: []EventRule{
+				{Name: "push", Policy: "allow", MaxEvents: UnlimitedEvents{}}, {Name: "issue.opened", Policy: "deny"},
 			}}},
 		Skills: []SkillGrant{{Name: "docs", SkillID: "sk", Version: int64p(2)}},
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
@@ -182,8 +182,8 @@ func TestEventSettingsLeftOutAreWhatAVersionAnswers(t *testing.T) {
 	if !leftOut.Equal(spelled) {
 		t.Fatalf("event settings left out are %+v, spelled out %+v", leftOut.MCP[0], spelled.MCP[0])
 	}
-	allowing := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{})
-	naming := eventsConfig(MCPGrant{Name: "gh", Events: []EventRule{{Name: "push", Policy: "allow"}}}, BuiltinGrants{})
+	allowing := eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow", DefaultMaxEvents: UnlimitedEvents{}}, BuiltinGrants{})
+	naming := eventsConfig(MCPGrant{Name: "gh", Events: []EventRule{{Name: "push", Policy: "allow", MaxEvents: UnlimitedEvents{}}}}, BuiltinGrants{})
 	granting := eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}})
 	if leftOut.Equal(allowing) || leftOut.Equal(naming) || leftOut.Equal(granting) {
 		t.Fatal("a config allowing or granting events compared equal to one that does neither")
@@ -201,18 +201,20 @@ func eventsConfig(grant MCPGrant, builtin BuiltinGrants) AgentConfig {
 // refuses a field it does not name, and reads one left out as its default.
 func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
 	const absent = ""
-	rule := []EventRule{{Name: "push", Policy: "allow"}}
+	rule := []EventRule{{Name: "push", Policy: "allow", MaxEvents: AtMostEvents{Count: 3}}, {Name: "wipe", Policy: PolicyDeny}}
+	const rules = `[{"name":"push","policy":"allow","max_events":{"kind":"at_most","count":3}},{"name":"wipe","policy":"deny"}]`
 	for name, tc := range map[string]struct {
-		config               AgentConfig
-		policy, rules, grant string
+		config                      AgentConfig
+		policy, limit, rules, grant string
 	}{
-		"left out":    {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{}), absent, absent, absent},
-		"spelled out": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{}), absent, absent, absent},
-		"granted":     {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}}), absent, absent, `{}`},
-		"allowed":     {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow"}, BuiltinGrants{}), `"allow"`, absent, absent},
-		"named":       {eventsConfig(MCPGrant{Name: "gh", Events: rule}, BuiltinGrants{}), absent, `[{"name":"push","policy":"allow"}]`, absent},
-		"all three": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "require_approval", Events: rule}, BuiltinGrants{Events: &EventsGrant{}}),
-			`"require_approval"`, `[{"name":"push","policy":"allow"}]`, `{}`},
+		"left out":    {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{}), absent, absent, absent, absent},
+		"spelled out": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, BuiltinGrants{}), absent, absent, absent, absent},
+		"granted":     {eventsConfig(MCPGrant{Name: "gh"}, BuiltinGrants{Events: &EventsGrant{}}), absent, absent, absent, `{}`},
+		"allowed": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "allow", DefaultMaxEvents: UnlimitedEvents{}}, BuiltinGrants{}),
+			`"allow"`, `{"kind":"unlimited"}`, absent, absent},
+		"named": {eventsConfig(MCPGrant{Name: "gh", Events: rule}, BuiltinGrants{}), absent, absent, rules, absent},
+		"all three": {eventsConfig(MCPGrant{Name: "gh", DefaultEventPolicy: "require_approval", DefaultMaxEvents: AtMostEvents{Count: 50}, Events: rule}, BuiltinGrants{Events: &EventsGrant{}}),
+			`"require_approval"`, `{"kind":"at_most","count":50}`, rules, `{}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, err := tc.config.publishJSON(nil)
@@ -232,6 +234,7 @@ func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
 				want string
 			}{
 				"mcp[0].default_event_policy": {published.MCP[0], "default_event_policy", tc.policy},
+				"mcp[0].default_max_events":   {published.MCP[0], "default_max_events", tc.limit},
 				"mcp[0].events":               {published.MCP[0], "events", tc.rules},
 				"builtin.events":              {published.Builtin, "events", tc.grant},
 			} {
@@ -276,6 +279,18 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	}
 	if names := unmanaged.Names(); len(names) != 0 {
 		t.Fatalf("read as holding %v besides", names)
+	}
+}
+
+// A limit is one of the two kinds `EventLimitBody` spells, and a version
+// answering any other is not read as one.
+func TestAnEventLimitOfNoKindThisProviderSpellsIsRefused(t *testing.T) {
+	for _, limit := range []string{`{"kind": "at_least", "count": 1}`, `{"count": 1}`, `5`} {
+		answered := strings.Replace(versionConfig, `{"kind": "unlimited"}`, limit, 1)
+		version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
+		if _, _, err := version.AgentConfig(); err == nil {
+			t.Errorf("a limit of %s was read", limit)
+		}
 	}
 }
 

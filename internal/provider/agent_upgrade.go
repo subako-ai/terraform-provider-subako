@@ -79,6 +79,7 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 			grant["tools"] = []any{}
 		}
 		grant["default_event_policy"] = client.PolicyDeny
+		grant["default_max_events"] = nil
 		grant["events"] = []any{}
 	}
 	for _, name := range []string{"mcp_servers", "skills"} {

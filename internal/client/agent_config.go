@@ -95,7 +95,9 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 	}
 	mcp := make([]publishedMCPGrant, len(full.MCP))
 	for i, grant := range full.MCP {
-		mcp[i] = grant.published()
+		if mcp[i], err = grant.published(); err != nil {
+			return publishBody{}, err
+		}
 	}
 	return publishBody{
 		ModelProviderID: c.ModelProviderID,
@@ -644,22 +646,36 @@ var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
 
 // MCPGrant is `McpGrantBody`. DefaultEventPolicy covers every event Events
 // does not name; left empty it is `deny`, which with no rules is what the
-// server reads a grant naming neither as.
+// server reads a grant naming neither as. DefaultMaxEvents is the limit of
+// an event DefaultEventPolicy covers, nil where that policy is `deny`.
 type MCPGrant struct {
-	Name               string      `json:"name"`
-	URL                string      `json:"url"`
-	DefaultPolicy      string      `json:"default_policy"`
-	Tools              []ToolRule  `json:"tools"`
-	DefaultEventPolicy string      `json:"default_event_policy"`
-	Events             []EventRule `json:"events"`
+	Name               string
+	URL                string
+	DefaultPolicy      string
+	Tools              []ToolRule
+	DefaultEventPolicy string
+	DefaultMaxEvents   EventLimit
+	Events             []EventRule
+}
+
+type mcpGrantJSON struct {
+	Name               string          `json:"name"`
+	URL                string          `json:"url"`
+	DefaultPolicy      string          `json:"default_policy"`
+	Tools              []ToolRule      `json:"tools"`
+	DefaultEventPolicy string          `json:"default_event_policy"`
+	DefaultMaxEvents   json.RawMessage `json:"default_max_events"`
+	Events             []EventRule     `json:"events"`
 }
 
 // MarshalJSON writes the grant in full, as a version answers it: no tool and
-// no event rule are empty lists, and the default event policy is spelled out.
+// no event rule are empty lists, the default event policy is spelled out,
+// and no default limit is null.
 func (g MCPGrant) MarshalJSON() ([]byte, error) {
-	type body MCPGrant
-	written := body(g)
-	written.Tools = orEmpty(g.Tools)
+	written, err := g.body()
+	if err != nil {
+		return nil, err
+	}
 	if written.DefaultEventPolicy == "" {
 		written.DefaultEventPolicy = PolicyDeny
 	}
@@ -667,24 +683,68 @@ func (g MCPGrant) MarshalJSON() ([]byte, error) {
 	return json.Marshal(written)
 }
 
-// publishedMCPGrant is an MCPGrant as a publish sends it: without a default
-// event policy of `deny`, and without an empty list of event rules.
-type publishedMCPGrant struct {
-	Name               string      `json:"name"`
-	URL                string      `json:"url"`
-	DefaultPolicy      string      `json:"default_policy"`
-	Tools              []ToolRule  `json:"tools"`
-	DefaultEventPolicy string      `json:"default_event_policy,omitempty"`
-	Events             []EventRule `json:"events,omitempty"`
+func (g MCPGrant) body() (mcpGrantJSON, error) {
+	limit, err := limitJSON(g.DefaultMaxEvents)
+	if err != nil {
+		return mcpGrantJSON{}, err
+	}
+	return mcpGrantJSON{
+		Name:               g.Name,
+		URL:                g.URL,
+		DefaultPolicy:      g.DefaultPolicy,
+		Tools:              orEmpty(g.Tools),
+		DefaultEventPolicy: g.DefaultEventPolicy,
+		DefaultMaxEvents:   limit,
+		Events:             g.Events,
+	}, nil
 }
 
-func (g MCPGrant) published() publishedMCPGrant {
-	written := publishedMCPGrant(g)
-	written.Tools = orEmpty(g.Tools)
+func (g *MCPGrant) UnmarshalJSON(data []byte) error {
+	var raw mcpGrantJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	limit, err := decodeOptionalLimit(raw.DefaultMaxEvents)
+	if err != nil {
+		return fmt.Errorf("default_max_events: %w", err)
+	}
+	*g = MCPGrant{
+		Name:               raw.Name,
+		URL:                raw.URL,
+		DefaultPolicy:      raw.DefaultPolicy,
+		Tools:              raw.Tools,
+		DefaultEventPolicy: raw.DefaultEventPolicy,
+		DefaultMaxEvents:   limit,
+		Events:             raw.Events,
+	}
+	return nil
+}
+
+// publishedMCPGrant is an MCPGrant as a publish sends it: without a default
+// event policy of `deny`, its absent limit, or an empty list of event rules.
+type publishedMCPGrant struct {
+	Name               string          `json:"name"`
+	URL                string          `json:"url"`
+	DefaultPolicy      string          `json:"default_policy"`
+	Tools              []ToolRule      `json:"tools"`
+	DefaultEventPolicy string          `json:"default_event_policy,omitempty"`
+	DefaultMaxEvents   json.RawMessage `json:"default_max_events,omitempty"`
+	Events             []EventRule     `json:"events,omitempty"`
+}
+
+func (g MCPGrant) published() (publishedMCPGrant, error) {
+	body, err := g.body()
+	if err != nil {
+		return publishedMCPGrant{}, err
+	}
+	written := publishedMCPGrant(body)
 	if written.DefaultEventPolicy == PolicyDeny {
 		written.DefaultEventPolicy = ""
 	}
-	return written
+	if g.DefaultMaxEvents == nil {
+		written.DefaultMaxEvents = nil
+	}
+	return written, nil
 }
 
 // ToolRule is `ToolRuleBody`.
@@ -693,10 +753,117 @@ type ToolRule struct {
 	Policy string `json:"policy"`
 }
 
-// EventRule is `EventRuleBody`.
+// EventRule is `EventRuleBody`. MaxEvents is the event's limit, nil where
+// Policy is `deny`.
 type EventRule struct {
-	Name   string `json:"name"`
-	Policy string `json:"policy"`
+	Name      string
+	Policy    string
+	MaxEvents EventLimit
+}
+
+type eventRuleJSON struct {
+	Name      string          `json:"name"`
+	Policy    string          `json:"policy"`
+	MaxEvents json.RawMessage `json:"max_events,omitempty"`
+}
+
+// MarshalJSON writes the rule as a version answers it: a denied event has no
+// limit to name.
+func (r EventRule) MarshalJSON() ([]byte, error) {
+	var limit json.RawMessage
+	if r.MaxEvents != nil {
+		encoded, err := json.Marshal(r.MaxEvents)
+		if err != nil {
+			return nil, err
+		}
+		limit = encoded
+	}
+	return json.Marshal(eventRuleJSON{Name: r.Name, Policy: r.Policy, MaxEvents: limit})
+}
+
+func (r *EventRule) UnmarshalJSON(data []byte) error {
+	var raw eventRuleJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	limit, err := decodeOptionalLimit(raw.MaxEvents)
+	if err != nil {
+		return fmt.Errorf("max_events: %w", err)
+	}
+	*r = EventRule{Name: raw.Name, Policy: raw.Policy, MaxEvents: limit}
+	return nil
+}
+
+// EventLimit is `EventLimitBody`: how many of an event a subscription brings
+// before a person speaks again. The two types below are its only forms.
+type EventLimit interface {
+	json.Marshaler
+	sealedEventLimit()
+}
+
+type (
+	// UnlimitedEvents brings every event the subscription sees.
+	UnlimitedEvents struct{}
+	// AtMostEvents brings Count events, then ends the subscription.
+	AtMostEvents struct {
+		Count int64
+	}
+)
+
+func (UnlimitedEvents) sealedEventLimit() {}
+func (AtMostEvents) sealedEventLimit()    {}
+
+// Event limit kinds, as `EventLimitBody` tags them.
+const (
+	EventLimitUnlimited = "unlimited"
+	EventLimitAtMost    = "at_most"
+)
+
+type kindTag struct {
+	Kind string `json:"kind"`
+}
+
+type atMostBody struct {
+	Kind  string `json:"kind"`
+	Count int64  `json:"count"`
+}
+
+func (UnlimitedEvents) MarshalJSON() ([]byte, error) {
+	return json.Marshal(kindTag{EventLimitUnlimited})
+}
+
+func (l AtMostEvents) MarshalJSON() ([]byte, error) {
+	return json.Marshal(atMostBody{Kind: EventLimitAtMost, Count: l.Count})
+}
+
+// limitJSON is a limit as a version answers it, null where there is none.
+func limitJSON(limit EventLimit) (json.RawMessage, error) {
+	if limit == nil {
+		return json.RawMessage("null"), nil
+	}
+	return json.Marshal(limit)
+}
+
+// decodeOptionalLimit reads a limit that may be left out or null.
+func decodeOptionalLimit(data json.RawMessage) (EventLimit, error) {
+	if len(data) == 0 || string(data) == "null" {
+		return nil, nil
+	}
+	kind, err := tagOf(data, "kind")
+	if err != nil {
+		return nil, err
+	}
+	switch kind {
+	case EventLimitUnlimited:
+		return UnlimitedEvents{}, nil
+	case EventLimitAtMost:
+		var body atMostBody
+		if err := json.Unmarshal(data, &body); err != nil {
+			return nil, err
+		}
+		return AtMostEvents{Count: body.Count}, nil
+	}
+	return nil, fmt.Errorf("unknown event limit %q", kind)
 }
 
 // SkillGrant is `SkillGrantBody`. A nil Version is `latest`.

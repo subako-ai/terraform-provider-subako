@@ -337,7 +337,7 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	if !withoutEvents {
 		fields["builtin"].(map[string]any)["events"] = nil
 		builtin["events"] = nil
-		mcp["default_event_policy"], mcp["events"] = "deny", []any{}
+		mcp["default_event_policy"], mcp["default_max_events"], mcp["events"] = "deny", nil, []any{}
 	}
 	for name, def := range later {
 		fields[name] = def

@@ -60,8 +60,18 @@ type toolRuleModel struct {
 }
 
 type eventRuleModel struct {
-	Name   types.String `tfsdk:"name"`
-	Policy types.String `tfsdk:"policy"`
+	Name      types.String     `tfsdk:"name"`
+	Policy    types.String     `tfsdk:"policy"`
+	MaxEvents *eventLimitModel `tfsdk:"max_events"`
+}
+
+type eventLimitModel struct {
+	Unlimited *emptyObject `tfsdk:"unlimited"`
+	AtMost    *atMostModel `tfsdk:"at_most"`
+}
+
+type atMostModel struct {
+	Count types.Int64 `tfsdk:"count"`
 }
 
 type mcpServerModel struct {
@@ -70,6 +80,7 @@ type mcpServerModel struct {
 	DefaultPolicy      types.String     `tfsdk:"default_policy"`
 	Tools              []toolRuleModel  `tfsdk:"tools"`
 	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
+	DefaultMaxEvents   *eventLimitModel `tfsdk:"default_max_events"`
 	Events             []eventRuleModel `tfsdk:"events"`
 }
 
@@ -208,7 +219,8 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 			DefaultPolicy:      server.DefaultPolicy.ValueString(),
 			Tools:              toolRules(server.Tools),
 			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
-			Events:             eventRules(server.Events),
+			DefaultMaxEvents:   server.DefaultMaxEvents.wire(&diags),
+			Events:             eventRules(server.Events, &diags),
 		})
 	}
 	for _, skill := range skills {
@@ -290,10 +302,14 @@ func toolRules(tools []toolRuleModel) []client.ToolRule {
 	return rules
 }
 
-func eventRules(events []eventRuleModel) []client.EventRule {
+func eventRules(events []eventRuleModel, diags *diag.Diagnostics) []client.EventRule {
 	var rules []client.EventRule
 	for _, event := range events {
-		rules = append(rules, client.EventRule{Name: event.Name.ValueString(), Policy: event.Policy.ValueString()})
+		rules = append(rules, client.EventRule{
+			Name:      event.Name.ValueString(),
+			Policy:    event.Policy.ValueString(),
+			MaxEvents: event.MaxEvents.wire(diags),
+		})
 	}
 	return rules
 }
@@ -301,9 +317,37 @@ func eventRules(events []eventRuleModel) []client.EventRule {
 func eventRuleModels(rules []client.EventRule) []eventRuleModel {
 	out := []eventRuleModel{}
 	for _, rule := range rules {
-		out = append(out, eventRuleModel{Name: types.StringValue(rule.Name), Policy: types.StringValue(rule.Policy)})
+		out = append(out, eventRuleModel{
+			Name:      types.StringValue(rule.Name),
+			Policy:    types.StringValue(rule.Policy),
+			MaxEvents: eventLimitOf(rule.MaxEvents),
+		})
 	}
 	return out
+}
+
+// wire is nil for a limit left unset, which only a denied event has.
+func (l *eventLimitModel) wire(diags *diag.Diagnostics) client.EventLimit {
+	switch {
+	case l == nil:
+		return nil
+	case l.Unlimited != nil && l.AtMost == nil:
+		return client.UnlimitedEvents{}
+	case l.AtMost != nil && l.Unlimited == nil:
+		return client.AtMostEvents{Count: l.AtMost.Count.ValueInt64()}
+	}
+	ambiguous(diags, "mcp_servers")
+	return nil
+}
+
+func eventLimitOf(limit client.EventLimit) *eventLimitModel {
+	switch l := limit.(type) {
+	case client.UnlimitedEvents:
+		return &eventLimitModel{Unlimited: &emptyObject{}}
+	case client.AtMostEvents:
+		return &eventLimitModel{AtMost: &atMostModel{Count: types.Int64Value(l.Count)}}
+	}
+	return nil
 }
 
 func stringValues(values []types.String) []string {
@@ -515,6 +559,7 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 			DefaultPolicy:      types.StringValue(grant.DefaultPolicy),
 			Tools:              toolRuleModels(grant.Tools),
 			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
+			DefaultMaxEvents:   eventLimitOf(grant.DefaultMaxEvents),
 			Events:             eventRuleModels(grant.Events),
 		})
 	}

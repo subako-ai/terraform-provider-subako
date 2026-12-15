@@ -994,6 +994,32 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
     name = "gh", url = "https://x", default_policy = "allow"
     events = [{ name = "push", policy = "ask" }]
   }]`), `policy`},
+		"an allowed default event policy without a limit": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "allow" }]`),
+			`default_max_events must be set where default_event_policy is "allow"`},
+		"a denied default event policy with a limit": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", default_max_events = { unlimited = {} } }]`),
+			`default_max_events cannot be set where default_event_policy is "deny"`},
+		"an event rule asked first without a limit": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{
+    name = "gh", url = "https://x", default_policy = "allow"
+    events = [{ name = "push", policy = "require_approval" }]
+  }]`), `max_events must be set where policy is "require_approval"`},
+		"a denied event rule with a limit": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{
+    name = "gh", url = "https://x", default_policy = "allow"
+    events = [{ name = "push", policy = "deny", max_events = { at_most = { count = 3 } } }]
+  }]`), `max_events cannot be set where policy is "deny"`},
+		"an event limit naming both kinds": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{
+    name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "allow"
+    default_max_events = { unlimited = {}, at_most = { count = 3 } }
+  }]`), `Invalid Attribute Combination`},
+		"an event limit of no events": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{
+    name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "allow"
+    default_max_events = { at_most = { count = 0 } }
+  }]`), `count`},
 		"a bad grant name": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "Bad Name", url = "https://x", default_policy = "allow" }]`),
 			`lowercase alphanumeric`},

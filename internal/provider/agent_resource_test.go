@@ -68,8 +68,11 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	server := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow"}
 	reaching := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 	subscribing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{Events: &client.EventsGrant{}})
-	server.DefaultEventPolicy, server.Events = "allow", []client.EventRule{{Name: "push", Policy: "deny"}}
+	server.DefaultEventPolicy, server.DefaultMaxEvents = "allow", client.AtMostEvents{Count: 50}
+	server.Events = []client.EventRule{{Name: "push", Policy: "deny"}}
 	allowing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
+	server.DefaultMaxEvents = client.UnlimitedEvents{}
+	unlimiting := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 
 	// A state that holds no event setting for the server, each attribute null.
 	policyless := anAgent(ctx, t)
@@ -80,6 +83,7 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 			"default_policy":       types.StringValue("allow"),
 			"tools":                types.ListValueMust(toolRuleType, []attr.Value{}),
 			"default_event_policy": types.StringNull(),
+			"default_max_events":   types.ObjectNull(eventLimitType.AttrTypes),
 			"events":               types.ListNull(eventRuleType),
 		}),
 	})
@@ -98,6 +102,7 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"a value known only after apply": {unknown, state, true},
 		"event subscriptions granted":    {subscribing, reaching, true},
 		"a server's events allowed":      {allowing, reaching, true},
+		"another default limit":          {unlimiting, allowing, true},
 		"no event policy, or deny":       {reaching, policyless, false},
 		"an agent holding no version":    {state, versionless, true},
 	} {
