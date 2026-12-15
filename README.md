@@ -157,6 +157,36 @@ functions = [{
 }]
 ```
 
+An agent subscribes its session to the events its MCP servers offer once two
+settings allow it: `builtin.events`, which has no settings of its own and is
+turned on with `{}`, and each server's `default_event_policy` and `events`,
+which read the way its `default_policy` and `tools` do. Left out, the first is
+off and the second denies every event.
+
+Every event a session may subscribe to states its limit: how many events a
+subscription brings before a person speaks again, as `{ at_most = { count = N } }`
+or `{ unlimited = {} }`. `default_max_events` is the limit of the events
+`default_event_policy` covers, and a rule's `max_events` is that event's own;
+nothing is unlimited by being left out, and a rule does not take the default's.
+Each is required where its policy is `allow` or `require_approval`, and refused
+where it is `deny`:
+
+```hcl
+mcp_servers = [{
+  name                 = "pager"
+  url                  = "https://pager.example.com/mcp"
+  default_policy       = "allow"
+  default_event_policy = "require_approval"
+  default_max_events   = { at_most = { count = 20 } }
+  events = [
+    { name = "incident.created", policy = "allow", max_events = { unlimited = {} } },
+    { name = "incident.deleted", policy = "deny" },
+  ]
+}]
+
+builtin = { events = {} }
+```
+
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for
 the values you meant.
