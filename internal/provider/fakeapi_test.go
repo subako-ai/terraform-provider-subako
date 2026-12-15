@@ -317,7 +317,7 @@ func (a *fakeAPI) putSecurity(r *http.Request, args []string) (int, any) {
 // publishedConfig reads a publish body as the server does: a field the
 // config does not name is refused, and the version answers every field, one
 // left out at the default the server reads it as. A server withoutEvents
-// names no event setting.
+// names no event setting, and no clock.
 func publishedConfig(body map[string]any, later map[string]any, withoutEvents bool) (map[string]any, error) {
 	config := map[string]any{}
 	for k, v := range body {
@@ -336,7 +336,8 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	mcp := map[string]any{"name": required, "url": required, "default_policy": required, "tools": []any{}}
 	if !withoutEvents {
 		fields["builtin"].(map[string]any)["events"] = nil
-		builtin["events"] = nil
+		fields["builtin"].(map[string]any)["time"] = nil
+		builtin["events"], builtin["time"] = nil, nil
 		mcp["default_event_policy"], mcp["default_max_events"], mcp["events"] = "deny", nil, []any{}
 	}
 	for name, def := range later {
@@ -391,6 +392,13 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	}
 	if err := fill(config["builtin"].(map[string]any), "builtin", builtin); err != nil {
 		return nil, err
+	}
+	if clock, ok := config["builtin"].(map[string]any)["time"].(map[string]any); ok {
+		if err := fill(clock, "builtin.time", map[string]any{
+			"default_event_policy": "deny", "default_max_events": nil, "events": []any{},
+		}); err != nil {
+			return nil, err
+		}
 	}
 	return config, nil
 }

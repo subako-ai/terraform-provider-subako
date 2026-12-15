@@ -337,6 +337,92 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 	})
 }
 
+// checkLatestClock compares the newest version's `builtin.time`, as JSON.
+func checkLatestClock(api *fakeAPI, want string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		config, err := latestConfig(api, s)
+		if err != nil {
+			return err
+		}
+		got, _ := json.Marshal(config["builtin"].(map[string]any)["time"])
+		if string(got) != want {
+			return fmt.Errorf("the version holds builtin.time %s, want %s", got, want)
+		}
+		return nil
+	}
+}
+
+// The clock is published as written and reads back as the same plan: `{}`
+// grants it with every timer denied, and its event policy is read the way an
+// MCP server's is.
+func TestTheClockReadsBackAsWritten(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	clock := func(name string) tfjsonpath.Path { return tfjsonpath.New("builtin").AtMapKey("time").AtMapKey(name) }
+	timers := `  builtin = {
+    events = {}
+    time = {
+      default_event_policy = "require_approval"
+      default_max_events   = { at_most = { count = 24 } }
+      events               = [{ name = "after", policy = "deny" }]
+    }
+  }`
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config: head + eventsAgentHCL("", `  builtin = { time = {} }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 1),
+					checkLatestClock(api, `{"default_event_policy":"deny","default_max_events":null,"events":[]}`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", clock("default_event_policy"), knownvalue.StringExact("deny")),
+					statecheck.ExpectKnownValue("subako_agent.a", clock("default_max_events"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("subako_agent.a", clock("events"), knownvalue.ListExact([]knownvalue.Check{})),
+				},
+			},
+			{
+				Config:           head + eventsAgentHCL("", `  builtin = { time = { default_event_policy = "deny", events = [] } }`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 1),
+			},
+			{
+				Config: head + eventsAgentHCL("", timers),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 2),
+					checkLatestClock(api, `{"default_event_policy":"require_approval",`+
+						`"default_max_events":{"count":24,"kind":"at_most"},"events":[{"name":"after","policy":"deny"}]}`),
+				),
+			},
+			{
+				Config:           head + eventsAgentHCL("", timers),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 2),
+			},
+			{
+				ResourceName:      "subako_agent.a",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: head + eventsAgentHCL("", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 3),
+					checkLatestClock(api, `null`),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", tfjsonpath.New("builtin").AtMapKey("time"), knownvalue.Null()),
+				},
+			},
+		},
+	})
+}
+
 // A version holding event settings is one the provider types whole, so a
 // change to the agent's config is published, with the event settings the
 // configuration names.

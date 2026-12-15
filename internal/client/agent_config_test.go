@@ -50,7 +50,11 @@ const versionConfig = `{
 			{"type": "select"},
 			{"type": "custom", "id": "date", "description": "Pick a date.", "props": {"type": "object"}, "answer": {"type": "string", "format": "date"}}
 		]},
-		"events": {}
+		"events": {},
+		"time": {
+			"default_event_policy": "allow", "default_max_events": {"kind": "at_most", "count": 24},
+			"events": [{"name": "after", "policy": "deny"}]
+		}
 	}
 }`
 
@@ -90,6 +94,8 @@ func fullConfig() AgentConfig {
 					Props: `{"type":"object"}`, Answer: `{"format":"date","type":"string"}`},
 			}},
 			Events: &EventsGrant{},
+			Time: &TimeGrant{DefaultEventPolicy: "allow", DefaultMaxEvents: AtMostEvents{Count: 24},
+				Events: []EventRule{{Name: "after", Policy: PolicyDeny}}},
 		},
 	}
 }
@@ -252,6 +258,50 @@ func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
 	}
 }
 
+// A publish names the clock only where it is granted, and its event policy
+// only where it says something.
+func TestAPublishNamesTheClockOnlyWhereItIsGranted(t *testing.T) {
+	const absent = ""
+	for name, tc := range map[string]struct {
+		clock *TimeGrant
+		want  string
+	}{
+		"not granted":         {nil, absent},
+		"granted":             {&TimeGrant{}, `{}`},
+		"spelled out as deny": {&TimeGrant{DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}, `{}`},
+		"allowing timers": {&TimeGrant{DefaultEventPolicy: "allow", DefaultMaxEvents: UnlimitedEvents{},
+			Events: []EventRule{{Name: "cron", Policy: PolicyDeny}}},
+			`{"default_event_policy":"allow","default_max_events":{"kind":"unlimited"},"events":[{"name":"cron","policy":"deny"}]}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := AgentConfig{Model: AnthropicModel{Model: "m"}, Builtin: BuiltinGrants{Time: tc.clock}}.Canonical()
+			body, err := config.publishJSON(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published struct {
+				Builtin map[string]json.RawMessage `json:"builtin"`
+			}
+			if err := json.Unmarshal(body, &published); err != nil {
+				t.Fatal(err)
+			}
+			got, named := published.Builtin["time"]
+			if named != (tc.want != absent) || string(got) != tc.want {
+				t.Errorf("published builtin.time as %q (named: %t), want %q", got, named, tc.want)
+			}
+		})
+	}
+	granted := AgentConfig{Model: AnthropicModel{Model: "m"}, Builtin: BuiltinGrants{Time: &TimeGrant{}}}.Canonical()
+	spelled := AgentConfig{Model: AnthropicModel{Model: "m"}, Builtin: BuiltinGrants{
+		Time: &TimeGrant{DefaultEventPolicy: PolicyDeny, Events: []EventRule{}}}}.Canonical()
+	if !granted.Equal(spelled) {
+		t.Fatal("a clock left at its defaults compared unequal to one spelling them out")
+	}
+	if granted.Equal(AgentConfig{Model: AnthropicModel{Model: "m"}}.Canonical()) {
+		t.Fatal("a config granting the clock compared equal to one that does not")
+	}
+}
+
 // A version that answers no event setting at all reads as one denying every
 // event and granting no subscriptions, and as holding nothing besides.
 func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
@@ -276,6 +326,9 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	}
 	if got.Builtin.Events != nil {
 		t.Fatal("builtin.events read as granted")
+	}
+	if got.Builtin.Time != nil {
+		t.Fatal("builtin.time read as granted")
 	}
 	if names := unmanaged.Names(); len(names) != 0 {
 		t.Fatalf("read as holding %v besides", names)
@@ -324,7 +377,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": []}],
 	"volume": {"data": {"type": "disabled"}},
 	"attachments": {"type": "disabled"},
-	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null}
+	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null, "time": null}
 }`
 	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
 	_, unmanaged, err := version.AgentConfig()

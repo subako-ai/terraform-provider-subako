@@ -74,6 +74,11 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	server.DefaultMaxEvents = client.UnlimitedEvents{}
 	unlimiting := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 
+	clocked := anAgentGranting(ctx, t, nil, client.BuiltinGrants{Time: &client.TimeGrant{}})
+	timing := anAgentGranting(ctx, t, nil, client.BuiltinGrants{Time: &client.TimeGrant{
+		DefaultEventPolicy: "allow", DefaultMaxEvents: client.AtMostEvents{Count: 1},
+	}})
+
 	// A state that holds no event setting for the server, each attribute null.
 	policyless := anAgent(ctx, t)
 	policyless.MCPServers = types.ListValueMust(mcpServerType, []attr.Value{
@@ -103,6 +108,8 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"event subscriptions granted":    {subscribing, reaching, true},
 		"a server's events allowed":      {allowing, reaching, true},
 		"another default limit":          {unlimiting, allowing, true},
+		"the clock granted":              {clocked, state, true},
+		"timers allowed on the clock":    {timing, clocked, true},
 		"no event policy, or deny":       {reaching, policyless, false},
 		"an agent holding no version":    {state, versionless, true},
 	} {
@@ -211,5 +218,8 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 	}
 	if config.Builtin.Events != nil {
 		t.Fatal("builtin.events read as granted")
+	}
+	if config.Builtin.Time != nil {
+		t.Fatal("builtin.time read as granted")
 	}
 }

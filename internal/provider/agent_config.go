@@ -148,6 +148,13 @@ type builtinModel struct {
 	SessionDisplayName types.String  `tfsdk:"session_display_name"`
 	AskUser            *askUserModel `tfsdk:"ask_user"`
 	Events             *emptyObject  `tfsdk:"events"`
+	Time               *timeModel    `tfsdk:"time"`
+}
+
+type timeModel struct {
+	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
+	DefaultMaxEvents   *eventLimitModel `tfsdk:"default_max_events"`
+	Events             []eventRuleModel `tfsdk:"events"`
 }
 
 type askUserModel struct {
@@ -395,6 +402,13 @@ func (b builtinModel) wire(diags *diag.Diagnostics) client.BuiltinGrants {
 	if b.Events != nil {
 		grants.Events = &client.EventsGrant{}
 	}
+	if b.Time != nil {
+		grants.Time = &client.TimeGrant{
+			DefaultEventPolicy: b.Time.DefaultEventPolicy.ValueString(),
+			DefaultMaxEvents:   b.Time.DefaultMaxEvents.wire(diags),
+			Events:             eventRules(b.Time.Events, diags),
+		}
+	}
 	if b.AskUser == nil {
 		return grants
 	}
@@ -513,6 +527,13 @@ func builtinOf(grants client.BuiltinGrants) builtinModel {
 	out := builtinModel{SessionDisplayName: types.StringValue(grants.SessionDisplayName)}
 	if grants.Events != nil {
 		out.Events = &emptyObject{}
+	}
+	if grants.Time != nil {
+		out.Time = &timeModel{
+			DefaultEventPolicy: types.StringValue(grants.Time.DefaultEventPolicy),
+			DefaultMaxEvents:   eventLimitOf(grants.Time.DefaultMaxEvents),
+			Events:             eventRuleModels(grants.Time.Events),
+		}
 	}
 	if grants.AskUser == nil {
 		return out

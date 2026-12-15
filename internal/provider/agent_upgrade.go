@@ -91,6 +91,6 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 	state["functions"] = []any{}
 	state["volume"] = map[string]any{"data": client.VolumeDataDisabled}
 	state["attachments"] = string(client.AttachmentsDisabled)
-	state["builtin"] = map[string]any{"session_display_name": client.DisplayNameNever, "ask_user": nil, "events": nil}
+	state["builtin"] = map[string]any{"session_display_name": client.DisplayNameNever, "ask_user": nil, "events": nil, "time": nil}
 	return json.Marshal(state)
 }

@@ -187,6 +187,23 @@ mcp_servers = [{
 builtin = { events = {} }
 ```
 
+`builtin.time` gives the agent a clock: a `now` tool that answers the current
+time, in UTC or a time zone the agent names. `{}` grants it. Where
+`builtin.events` is on too, the agent may set timers by subscribing to the
+clock's events -- `after` (a number of seconds from now), `at` (a date and
+time) and `cron` (a recurring schedule) -- under the clock's own
+`default_event_policy`, `default_max_events` and `events`, read the way a
+server's are:
+
+```hcl
+builtin = {
+  events = {}
+  time = {
+    events = [{ name = "cron", policy = "allow", max_events = { at_most = { count = 24 } } }]
+  }
+}
+```
+
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for
 the values you meant.
