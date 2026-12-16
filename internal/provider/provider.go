@@ -229,6 +229,7 @@ func (p *subakoProvider) Resources(_ context.Context) []func() resource.Resource
 		newVaultResource,
 		newVaultCredentialResource,
 		newOAuthClientResource,
+		newFederationRuleResource,
 	}
 }
 

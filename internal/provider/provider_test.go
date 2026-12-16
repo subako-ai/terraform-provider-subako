@@ -140,6 +140,11 @@ func checkEmpty(api *fakeAPI) resource.TestCheckFunc {
 			return fmt.Errorf("left behind: %d agents, %d skills, %d functions, %d vaults, %d OAuth clients",
 				len(api.agents), len(api.skills), len(api.functions), len(api.vaults), len(api.oauthClients))
 		}
+		for id, rule := range api.federationRules {
+			if rule["disabled_at"] == nil {
+				return fmt.Errorf("federation rule %s is left enabled", id)
+			}
+		}
 		for id, p := range api.providers {
 			if p.Body["type"] == "byok" {
 				return fmt.Errorf("model provider %s is left behind", id)
