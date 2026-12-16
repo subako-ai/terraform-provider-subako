@@ -1020,6 +1020,12 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
     name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "allow"
     default_max_events = { at_most = { count = 0 } }
   }]`), `count`},
+		"timers allowed on the clock without a limit": {agentHCL(anthropicModelHCL + `
+  builtin = { events = {}, time = { default_event_policy = "allow" } }`),
+			`default_max_events must be set where default_event_policy is "allow"`},
+		"a denied timer with a limit": {agentHCL(anthropicModelHCL + `
+  builtin = { time = { events = [{ name = "cron", policy = "deny", max_events = { unlimited = {} } }] } }`),
+			`max_events cannot be set where policy is "deny"`},
 		"a bad grant name": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "Bad Name", url = "https://x", default_policy = "allow" }]`),
 			`lowercase alphanumeric`},

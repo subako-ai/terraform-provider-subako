@@ -321,6 +321,14 @@ func (c AgentConfig) Canonical() AgentConfig {
 		}
 		out.Builtin.AskUser = &AskUserGrant{Widgets: widgets}
 	}
+	if c.Builtin.Time != nil {
+		clock := *c.Builtin.Time
+		if clock.DefaultEventPolicy == "" {
+			clock.DefaultEventPolicy = PolicyDeny
+		}
+		clock.Events = nilIfEmpty(clock.Events)
+		out.Builtin.Time = &clock
+	}
 	return out
 }
 
@@ -1273,12 +1281,13 @@ const (
 // DisplayNameWhens are the spellings of `DisplayNameWhenBody`.
 var DisplayNameWhens = []string{DisplayNameNever, DisplayNameEmpty, DisplayNameUntilUserEdits}
 
-// BuiltinGrants is `BuiltinGrantsBody`. A nil AskUser grants no forms, and a
-// nil Events no event subscriptions.
+// BuiltinGrants is `BuiltinGrantsBody`. A nil AskUser grants no forms, a nil
+// Events no event subscriptions, and a nil Time no clock.
 type BuiltinGrants struct {
 	SessionDisplayName string
 	AskUser            *AskUserGrant
 	Events             *EventsGrant
+	Time               *TimeGrant
 }
 
 // EventsGrant is `EventsGrantBody`: the agent may subscribe its session to
@@ -1294,6 +1303,7 @@ type builtinGrantsJSON struct {
 	SessionDisplayName displayNameGrantJSON `json:"session_display_name"`
 	AskUser            *AskUserGrant        `json:"ask_user"`
 	Events             *EventsGrant         `json:"events"`
+	Time               *TimeGrant           `json:"time"`
 }
 
 func (b BuiltinGrants) body() builtinGrantsJSON {
@@ -1305,25 +1315,36 @@ func (b BuiltinGrants) body() builtinGrantsJSON {
 		SessionDisplayName: displayNameGrantJSON{When: when},
 		AskUser:            b.AskUser,
 		Events:             b.Events,
+		Time:               b.Time,
 	}
 }
 
 // MarshalJSON writes the grants in full, as a version answers them: no
-// events grant is null.
+// events grant and no clock are null.
 func (b BuiltinGrants) MarshalJSON() ([]byte, error) {
 	return json.Marshal(b.body())
 }
 
 // publishedBuiltin is BuiltinGrants as a publish sends them: without the
-// events grant where there is none.
+// events grant or the clock where there is none.
 type publishedBuiltin BuiltinGrants
 
 func (b publishedBuiltin) MarshalJSON() ([]byte, error) {
+	body := BuiltinGrants(b).body()
+	var clock *publishedEventPolicy
+	if b.Time != nil {
+		published, err := b.Time.published()
+		if err != nil {
+			return nil, err
+		}
+		clock = &published
+	}
 	return json.Marshal(struct {
-		SessionDisplayName displayNameGrantJSON `json:"session_display_name"`
-		AskUser            *AskUserGrant        `json:"ask_user"`
-		Events             *EventsGrant         `json:"events,omitempty"`
-	}(BuiltinGrants(b).body()))
+		SessionDisplayName displayNameGrantJSON  `json:"session_display_name"`
+		AskUser            *AskUserGrant         `json:"ask_user"`
+		Events             *EventsGrant          `json:"events,omitempty"`
+		Time               *publishedEventPolicy `json:"time,omitempty"`
+	}{body.SessionDisplayName, body.AskUser, body.Events, clock})
 }
 
 func (b *BuiltinGrants) UnmarshalJSON(data []byte) error {
@@ -1334,8 +1355,80 @@ func (b *BuiltinGrants) UnmarshalJSON(data []byte) error {
 	if err := oneOf("session display name setting", raw.SessionDisplayName.When, DisplayNameWhens...); err != nil {
 		return err
 	}
-	*b = BuiltinGrants{SessionDisplayName: raw.SessionDisplayName.When, AskUser: raw.AskUser, Events: raw.Events}
+	*b = BuiltinGrants{
+		SessionDisplayName: raw.SessionDisplayName.When,
+		AskUser:            raw.AskUser,
+		Events:             raw.Events,
+		Time:               raw.Time,
+	}
 	return nil
+}
+
+// TimeGrant is `TimeGrantBody`: the agent reads the current time through
+// `builtin:time`. Where it also holds the events grant, the clock's events
+// -- `after`, `at` and `cron` -- set timers, under the event policy here,
+// read the way an MCP grant's is.
+type TimeGrant struct {
+	DefaultEventPolicy string
+	DefaultMaxEvents   EventLimit
+	Events             []EventRule
+}
+
+type eventPolicyJSON struct {
+	DefaultEventPolicy string          `json:"default_event_policy"`
+	DefaultMaxEvents   json.RawMessage `json:"default_max_events"`
+	Events             []EventRule     `json:"events"`
+}
+
+// MarshalJSON writes the grant in full, as a version answers it: the
+// default event policy spelled out, no default limit null, and no event rule
+// an empty list.
+func (g TimeGrant) MarshalJSON() ([]byte, error) {
+	limit, err := limitJSON(g.DefaultMaxEvents)
+	if err != nil {
+		return nil, err
+	}
+	policy := g.DefaultEventPolicy
+	if policy == "" {
+		policy = PolicyDeny
+	}
+	return json.Marshal(eventPolicyJSON{DefaultEventPolicy: policy, DefaultMaxEvents: limit, Events: orEmpty(g.Events)})
+}
+
+func (g *TimeGrant) UnmarshalJSON(data []byte) error {
+	var raw eventPolicyJSON
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	limit, err := decodeOptionalLimit(raw.DefaultMaxEvents)
+	if err != nil {
+		return fmt.Errorf("time default_max_events: %w", err)
+	}
+	*g = TimeGrant{DefaultEventPolicy: raw.DefaultEventPolicy, DefaultMaxEvents: limit, Events: raw.Events}
+	return nil
+}
+
+// publishedEventPolicy is an event policy as a publish sends it: without a
+// default of `deny`, its absent limit, or an empty list of rules.
+type publishedEventPolicy struct {
+	DefaultEventPolicy string          `json:"default_event_policy,omitempty"`
+	DefaultMaxEvents   json.RawMessage `json:"default_max_events,omitempty"`
+	Events             []EventRule     `json:"events,omitempty"`
+}
+
+func (g TimeGrant) published() (publishedEventPolicy, error) {
+	written := publishedEventPolicy{DefaultEventPolicy: g.DefaultEventPolicy, Events: g.Events}
+	if written.DefaultEventPolicy == PolicyDeny {
+		written.DefaultEventPolicy = ""
+	}
+	if g.DefaultMaxEvents != nil {
+		limit, err := json.Marshal(g.DefaultMaxEvents)
+		if err != nil {
+			return publishedEventPolicy{}, err
+		}
+		written.DefaultMaxEvents = limit
+	}
+	return written, nil
 }
 
 // AskUserGrant is `AskUserGrantBody`: the widgets an agent's forms may use.

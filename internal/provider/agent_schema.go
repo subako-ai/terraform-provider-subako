@@ -541,6 +541,12 @@ var (
 			"widgets": types.ListType{ElemType: widgetType},
 		}},
 		"events": emptyObjectType,
+		"time":   timeType,
+	}}
+	timeType = types.ObjectType{AttrTypes: map[string]attr.Type{
+		"default_event_policy": types.StringType,
+		"default_max_events":   eventLimitType,
+		"events":               types.ListType{ElemType: eventRuleType},
 	}}
 )
 
@@ -553,6 +559,7 @@ func builtinAttribute() schema.SingleNestedAttribute {
 			"session_display_name": types.StringValue(client.DisplayNameNever),
 			"ask_user":             types.ObjectNull(builtinType.AttrTypes["ask_user"].(types.ObjectType).AttrTypes),
 			"events":               types.ObjectNull(emptyObjectType.AttrTypes),
+			"time":                 types.ObjectNull(timeType.AttrTypes),
 		})),
 		Attributes: map[string]schema.Attribute{
 			"session_display_name": schema.StringAttribute{
@@ -569,6 +576,21 @@ func builtinAttribute() schema.SingleNestedAttribute {
 					"under that server's `default_event_policy` and `events`. It has no settings: `{}` turns it on. Left unset, " +
 					"the agent cannot subscribe.",
 				Attributes: map[string]schema.Attribute{},
+			},
+			"time": schema.SingleNestedAttribute{
+				Optional: true,
+				Description: "Lets the agent read the current time through `builtin:time`, in UTC or an IANA time " +
+					"zone it names. Left unset, the agent has no clock. Where `events` is set too, the agent may " +
+					"set timers by subscribing to the clock's events -- `after`, `at` and `cron` -- under " +
+					"`default_event_policy` and `events` here, read the way an MCP server's are. `{}` grants the " +
+					"clock and no timer.",
+				Validators: []validator.Object{eventLimitStated("default_event_policy", "default_max_events")},
+				Attributes: map[string]schema.Attribute{
+					"default_event_policy": defaultEventPolicyAttribute(),
+					"default_max_events": eventLimitAttribute("The limit of every timer `default_event_policy` " +
+						"covers: required where that policy is not `deny`, and refused where it is."),
+					"events": eventsAttribute(),
+				},
 			},
 			"ask_user": schema.SingleNestedAttribute{
 				Optional: true,

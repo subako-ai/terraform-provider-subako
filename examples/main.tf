@@ -113,6 +113,9 @@ resource "subako_agent" "release" {
     session_display_name = "until_user_edits"
     ask_user             = { widgets = [{ select = {} }, { confirm = {} }] }
     events               = {}
+    time = {
+      events = [{ name = "cron", policy = "allow", max_events = { at_most = { count = 24 } } }]
+    }
   }
 
   allowed_origins = ["https://release.example.com"]
