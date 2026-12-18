@@ -24,11 +24,13 @@ type AgentConfig struct {
 	Functions       []FunctionGrant
 	Volume          VolumeConfig
 	Attachments     Attachments
+	Stash           *StashConfig
 	Builtin         BuiltinGrants
 }
 
-// configBody is `AgentConfigBody`. A version answers every field, and
-// publishing takes the same shape, so one type reads and writes it.
+// configBody is `AgentConfigBody`. A version answers every field but
+// `stash`, which it leaves out where none is set, and publishing takes the
+// same shape, so one type reads and writes it.
 type configBody struct {
 	SystemPrompt *string         `json:"system_prompt"`
 	Model        json.RawMessage `json:"model"`
@@ -38,6 +40,7 @@ type configBody struct {
 	Functions    []FunctionGrant `json:"functions"`
 	Volume       VolumeConfig    `json:"volume"`
 	Attachments  Attachments     `json:"attachments"`
+	Stash        *StashConfig    `json:"stash,omitempty"`
 	Builtin      BuiltinGrants   `json:"builtin"`
 }
 
@@ -56,6 +59,7 @@ type publishBody struct {
 	Functions       []FunctionGrant     `json:"functions"`
 	Volume          VolumeConfig        `json:"volume"`
 	Attachments     Attachments         `json:"attachments"`
+	Stash           *StashConfig        `json:"stash,omitempty"`
 	Builtin         publishedBuiltin    `json:"builtin"`
 }
 
@@ -109,6 +113,7 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 		Functions:       full.Functions,
 		Volume:          full.Volume,
 		Attachments:     full.Attachments,
+		Stash:           full.Stash,
 		Builtin:         publishedBuiltin(full.Builtin),
 	}, nil
 }
@@ -129,6 +134,7 @@ func (c AgentConfig) versionBody() (configBody, error) {
 		Functions:    orEmpty(c.Functions),
 		Volume:       c.Volume,
 		Attachments:  c.Attachments,
+		Stash:        c.Stash,
 		Builtin:      c.Builtin,
 	}, nil
 }
@@ -262,6 +268,7 @@ func (v *AgentVersion) typedConfig() (AgentConfig, error) {
 		Functions:       body.Functions,
 		Volume:          body.Volume,
 		Attachments:     body.Attachments,
+		Stash:           body.Stash,
 		Builtin:         body.Builtin,
 	}.Canonical(), nil
 }
@@ -1269,6 +1276,10 @@ func (a *Attachments) UnmarshalJSON(data []byte) error {
 	}
 	*a = Attachments(raw.Type)
 	return nil
+}
+
+type StashConfig struct {
+	ThresholdBytes int64 `json:"threshold_bytes"`
 }
 
 // When an agent names its session, as `DisplayNameWhenBody` spells it.

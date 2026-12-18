@@ -322,9 +322,9 @@ func (a *fakeAPI) putSecurity(r *http.Request, args []string) (int, any) {
 }
 
 // publishedConfig reads a publish body as the server does: a field the
-// config does not name is refused, and the version answers every field, one
-// left out at the default the server reads it as. A server withoutEvents
-// names no event setting, and no clock.
+// config does not name is refused, and the version answers each field left
+// out at the default the server reads it as. A server withoutEvents names no
+// event setting, and no clock.
 func publishedConfig(body map[string]any, later map[string]any, withoutEvents bool) (map[string]any, error) {
 	config := map[string]any{}
 	for k, v := range body {
@@ -337,6 +337,7 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 		"sandboxes": []any{}, "functions": []any{},
 		"volume":      map[string]any{"data": map[string]any{"type": "disabled"}},
 		"attachments": map[string]any{"type": "disabled"},
+		"stash":       absent,
 		"builtin":     map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil},
 	}
 	builtin := map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil}
@@ -400,6 +401,14 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	if err := fill(config["builtin"].(map[string]any), "builtin", builtin); err != nil {
 		return nil, err
 	}
+	if stash, named := config["stash"]; named && stash == nil {
+		delete(config, "stash")
+	} else if named {
+		object, _ := stash.(map[string]any)
+		if err := fill(object, "stash", map[string]any{"threshold_bytes": required}); err != nil {
+			return nil, err
+		}
+	}
 	if clock, ok := config["builtin"].(map[string]any)["time"].(map[string]any); ok {
 		if err := fill(clock, "builtin.time", map[string]any{
 			"default_event_policy": "deny", "default_max_events": nil, "events": []any{},
@@ -410,8 +419,11 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	return config, nil
 }
 
-// required marks a field fill refuses to leave out.
-var required = &struct{}{}
+// Pointers to distinct zero-size values may compare equal, so each sentinel points at a sized one.
+var (
+	required = &struct{ name string }{"required"}
+	absent   = &struct{ name string }{"absent"}
+)
 
 // fill gives object each field it leaves out its default, and refuses a
 // field fields does not name or a required one left out.
@@ -430,6 +442,9 @@ func fill(object map[string]any, at string, fields map[string]any) error {
 		}
 		if def == required {
 			return fmt.Errorf("%s: missing field `%s`", at, key)
+		}
+		if def == absent {
+			continue
 		}
 		object[key] = def
 	}

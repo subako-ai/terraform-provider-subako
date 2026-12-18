@@ -44,6 +44,7 @@ const versionConfig = `{
 	],
 	"volume": {"data": {"type": "enabled"}},
 	"attachments": {"type": "enabled"},
+	"stash": {"threshold_bytes": 49152},
 	"builtin": {
 		"session_display_name": {"when": "until_user_edits"},
 		"ask_user": {"widgets": [
@@ -86,6 +87,7 @@ func fullConfig() AgentConfig {
 		},
 		Volume:      VolumeConfig{Data: VolumeDataEnabled},
 		Attachments: AttachmentsEnabled,
+		Stash:       &StashConfig{ThresholdBytes: 49152},
 		Builtin: BuiltinGrants{
 			SessionDisplayName: DisplayNameUntilUserEdits,
 			AskUser: &AskUserGrant{Widgets: []Widget{
@@ -302,6 +304,33 @@ func TestAPublishNamesTheClockOnlyWhereItIsGranted(t *testing.T) {
 	}
 }
 
+func TestAPublishNamesTheStashOnlyWhereItIsSet(t *testing.T) {
+	const absent = ""
+	for name, tc := range map[string]struct {
+		stash *StashConfig
+		want  string
+	}{
+		"not set": {nil, absent},
+		"set":     {&StashConfig{ThresholdBytes: 49152}, `{"threshold_bytes":49152}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := AgentConfig{Model: AnthropicModel{Model: "m"}, Stash: tc.stash}.Canonical()
+			body, err := config.publishJSON(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published map[string]json.RawMessage
+			if err := json.Unmarshal(body, &published); err != nil {
+				t.Fatal(err)
+			}
+			got, named := published["stash"]
+			if named != (tc.want != absent) || string(got) != tc.want {
+				t.Errorf("published stash as %q (named: %t), want %q", got, named, tc.want)
+			}
+		})
+	}
+}
+
 // A version that answers no event setting at all reads as one denying every
 // event and granting no subscriptions, and as holding nothing besides.
 func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
@@ -329,6 +358,9 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	}
 	if got.Builtin.Time != nil {
 		t.Fatal("builtin.time read as granted")
+	}
+	if got.Stash != nil {
+		t.Fatal("stash read as set")
 	}
 	if names := unmanaged.Names(); len(names) != 0 {
 		t.Fatalf("read as holding %v besides", names)
@@ -430,6 +462,7 @@ func TestAVersionConfigHoldingAFieldNoTypeNamesIsReadAndTheFieldNamed(t *testing
 		"an events grant field":     {`"events": {}`, `"events": {"limit": 4}`, "builtin.events.limit"},
 		"a function network field":  {`"hosts": ["api.github.com"]`, `"hosts": ["api.github.com"], "ports": [443]`, "functions[1].network.ports"},
 		"a volume root":             {`"data": {"type": "enabled"}`, `"data": {"type": "enabled"}, "scratch": {"type": "enabled"}`, "volume.scratch"},
+		"a stash field":             {`"threshold_bytes": 49152`, `"threshold_bytes": 49152, "preview_bytes": 512`, "stash.preview_bytes"},
 		"an attachments field":      {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "enabled", "max": 3}`, "attachments.max"},
 		"a custom widget field":     {`"description": "Pick a date."`, `"description": "Pick a date.", "icon": "cal"`, "builtin.ask_user.widgets[1].icon"},
 		"a built-in server":         {`"session_display_name"`, `"memory": {}, "session_display_name"`, "builtin.memory"},

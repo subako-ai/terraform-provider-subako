@@ -502,6 +502,25 @@ func functionsAttribute() schema.ListNestedAttribute {
 
 var volumeType = types.ObjectType{AttrTypes: map[string]attr.Type{"data": types.StringType}}
 
+var stashType = types.ObjectType{AttrTypes: map[string]attr.Type{"threshold_bytes": types.Int64Type}}
+
+func stashAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional: true,
+		Description: "Keeps an MCP server's large results out of the conversation. A result larger than " +
+			"`threshold_bytes` bytes is stashed: the agent is told so, shown its beginning, and reads it " +
+			"through `builtin:stash` (`read`, and `copy_to_volume` where the agent has functions). Left unset, " +
+			"no result is stashed, whatever its size.",
+		Attributes: map[string]schema.Attribute{
+			"threshold_bytes": schema.Int64Attribute{
+				Required:    true,
+				Description: "The size in bytes a result must exceed to be stashed.",
+				Validators:  []validator.Int64{int64validator.AtLeast(1)},
+			},
+		},
+	}
+}
+
 func volumeAttribute() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		Optional:    true,
@@ -689,6 +708,7 @@ func agentSchema() schema.Schema {
 				Default:     stringdefault.StaticString(string(client.AttachmentsDisabled)),
 				Validators:  oneOf(client.AttachmentsSettings),
 			},
+			"stash":   stashAttribute(),
 			"builtin": builtinAttribute(),
 			"allowed_origins": schema.SetAttribute{
 				Optional:    true,
