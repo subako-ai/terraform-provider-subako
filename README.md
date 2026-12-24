@@ -205,11 +205,11 @@ builtin = {
 }
 ```
 
-`stash` keeps an MCP server's large results out of the conversation: a result
-larger than `threshold_bytes` bytes is stashed, and the agent is told so, shown
-its beginning, and reads it through `builtin:stash` (`read`, and
-`copy_to_volume` where the agent has functions). Left out, no result is
-stashed, whatever its size:
+`stash` keeps large tool results out of the conversation: a result of any
+tool larger than `threshold_bytes` bytes is stashed, and the agent is told so,
+shown its beginning, and reads it through `builtin:stash` (`read`, and
+`copy_to_volume` where the agent has functions). A read of the stash itself is
+never stashed. Left out, no result is stashed, whatever its size:
 
 ```hcl
 stash = { threshold_bytes = 49152 }

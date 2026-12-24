@@ -232,6 +232,6 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 		t.Fatal("builtin.time read as granted")
 	}
 	if config.Stash != nil {
-		t.Fatal("stash read as set")
+		t.Fatal("stash read as enabled")
 	}
 }

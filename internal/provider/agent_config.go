@@ -226,7 +226,7 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 		Builtin:         builtin.wire(&diags),
 	}
 	if stash != nil {
-		config.Stash = &client.StashConfig{ThresholdBytes: stash.ThresholdBytes.ValueInt64()}
+		config.Stash = &client.Stash{ThresholdBytes: stash.ThresholdBytes.ValueInt64()}
 	}
 	for _, server := range servers {
 		config.MCP = append(config.MCP, client.MCPGrant{
