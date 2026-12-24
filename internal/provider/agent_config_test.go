@@ -423,6 +423,62 @@ func TestTheClockReadsBackAsWritten(t *testing.T) {
 	})
 }
 
+func TestTheStashReadsBackAsWritten(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	stash := tfjsonpath.New("stash")
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config: head + minimalAgentHCL("be brief", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 1),
+					checkLatestConfig(api, "stash", map[string]any{"type": "disabled"}),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.Null()),
+				},
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", `  stash = { threshold_bytes = 49152 }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 2),
+					checkLatestConfig(api, "stash", map[string]any{"type": "enabled", "threshold_bytes": 49152}),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", stash.AtMapKey("threshold_bytes"), knownvalue.Int64Exact(49152)),
+				},
+			},
+			{
+				ResourceName:      "subako_agent.a",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", `  stash = { threshold_bytes = 1024 }`),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 3),
+					checkLatestConfig(api, "stash", map[string]any{"type": "enabled", "threshold_bytes": 1024}),
+				),
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 4),
+					checkLatestConfig(api, "stash", map[string]any{"type": "disabled"}),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.Null()),
+				},
+			},
+		},
+	})
+}
+
 // A version holding event settings is one the provider types whole, so a
 // change to the agent's config is published, with the event settings the
 // configuration names.

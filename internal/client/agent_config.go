@@ -24,6 +24,7 @@ type AgentConfig struct {
 	Functions       []FunctionGrant
 	Volume          VolumeConfig
 	Attachments     Attachments
+	Stash           *Stash
 	Builtin         BuiltinGrants
 }
 
@@ -38,6 +39,7 @@ type configBody struct {
 	Functions    []FunctionGrant `json:"functions"`
 	Volume       VolumeConfig    `json:"volume"`
 	Attachments  Attachments     `json:"attachments"`
+	Stash        stashBody       `json:"stash"`
 	Builtin      BuiltinGrants   `json:"builtin"`
 }
 
@@ -56,6 +58,7 @@ type publishBody struct {
 	Functions       []FunctionGrant     `json:"functions"`
 	Volume          VolumeConfig        `json:"volume"`
 	Attachments     Attachments         `json:"attachments"`
+	Stash           stashBody           `json:"stash"`
 	Builtin         publishedBuiltin    `json:"builtin"`
 }
 
@@ -109,6 +112,7 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 		Functions:       full.Functions,
 		Volume:          full.Volume,
 		Attachments:     full.Attachments,
+		Stash:           full.Stash,
 		Builtin:         publishedBuiltin(full.Builtin),
 	}, nil
 }
@@ -129,6 +133,7 @@ func (c AgentConfig) versionBody() (configBody, error) {
 		Functions:    orEmpty(c.Functions),
 		Volume:       c.Volume,
 		Attachments:  c.Attachments,
+		Stash:        stashBody{c.Stash},
 		Builtin:      c.Builtin,
 	}, nil
 }
@@ -262,6 +267,7 @@ func (v *AgentVersion) typedConfig() (AgentConfig, error) {
 		Functions:       body.Functions,
 		Volume:          body.Volume,
 		Attachments:     body.Attachments,
+		Stash:           body.Stash.enabled,
 		Builtin:         body.Builtin,
 	}.Canonical(), nil
 }
@@ -1269,6 +1275,56 @@ func (a *Attachments) UnmarshalJSON(data []byte) error {
 	}
 	*a = Attachments(raw.Type)
 	return nil
+}
+
+// The tags of `stash`.
+const (
+	StashDisabled = "disabled"
+	StashEnabled  = "enabled"
+)
+
+// Stash is `stash` enabled: a tool result larger than ThresholdBytes bytes is
+// stashed.
+type Stash struct {
+	ThresholdBytes int64
+}
+
+// stashBody is `stash` as the wire tags it: a nil enabled is disabled, which
+// a version left without the field reads as.
+type stashBody struct {
+	enabled *Stash
+}
+
+type enabledStashBody struct {
+	Type           string `json:"type"`
+	ThresholdBytes int64  `json:"threshold_bytes"`
+}
+
+func (s stashBody) MarshalJSON() ([]byte, error) {
+	if s.enabled == nil {
+		return json.Marshal(typeTag{StashDisabled})
+	}
+	return json.Marshal(enabledStashBody{Type: StashEnabled, ThresholdBytes: s.enabled.ThresholdBytes})
+}
+
+func (s *stashBody) UnmarshalJSON(data []byte) error {
+	kind, err := tagOf(data, "type")
+	if err != nil {
+		return fmt.Errorf("stash: %w", err)
+	}
+	switch kind {
+	case StashDisabled:
+		*s = stashBody{}
+		return nil
+	case StashEnabled:
+		var body enabledStashBody
+		if err := json.Unmarshal(data, &body); err != nil {
+			return fmt.Errorf("stash: %w", err)
+		}
+		*s = stashBody{&Stash{ThresholdBytes: body.ThresholdBytes}}
+		return nil
+	}
+	return fmt.Errorf("unknown stash %q", kind)
 }
 
 // When an agent names its session, as `DisplayNameWhenBody` spells it.

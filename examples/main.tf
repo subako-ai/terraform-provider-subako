@@ -109,6 +109,8 @@ resource "subako_agent" "release" {
 
   attachments = "enabled"
 
+  stash = { threshold_bytes = 49152 }
+
   builtin = {
     session_display_name = "until_user_edits"
     ask_user             = { widgets = [{ select = {} }, { confirm = {} }] }

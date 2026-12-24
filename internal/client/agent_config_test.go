@@ -44,6 +44,7 @@ const versionConfig = `{
 	],
 	"volume": {"data": {"type": "enabled"}},
 	"attachments": {"type": "enabled"},
+	"stash": {"type": "enabled", "threshold_bytes": 49152},
 	"builtin": {
 		"session_display_name": {"when": "until_user_edits"},
 		"ask_user": {"widgets": [
@@ -86,6 +87,7 @@ func fullConfig() AgentConfig {
 		},
 		Volume:      VolumeConfig{Data: VolumeDataEnabled},
 		Attachments: AttachmentsEnabled,
+		Stash:       &Stash{ThresholdBytes: 49152},
 		Builtin: BuiltinGrants{
 			SessionDisplayName: DisplayNameUntilUserEdits,
 			AskUser: &AskUserGrant{Widgets: []Widget{
@@ -152,7 +154,7 @@ func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	encoded, _ := json.Marshal(body)
 	want := `{"attachments":{"type":"disabled"},"builtin":{"ask_user":null,"session_display_name":{"when":"never"}},"functions":[],"mcp":[],` +
 		`"model":{"context_window":2,"format":"openai_responses","image_input":"supported","max_tokens":1,"model":"gpt","reasoning_effort":null},` +
-		`"model_provider_id":"mp","sandboxes":[],"skills":[],"system_prompt":null,"volume":{"data":{"type":"disabled"}}}`
+		`"model_provider_id":"mp","sandboxes":[],"skills":[],"stash":{"type":"disabled"},"system_prompt":null,"volume":{"data":{"type":"disabled"}}}`
 	if got := CanonicalJSON(string(encoded)); got != want {
 		t.Fatalf("\n got %s\nwant %s", got, want)
 	}
@@ -302,6 +304,31 @@ func TestAPublishNamesTheClockOnlyWhereItIsGranted(t *testing.T) {
 	}
 }
 
+func TestAPublishTagsTheStash(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stash *Stash
+		want  string
+	}{
+		"not set": {nil, `{"type":"disabled"}`},
+		"set":     {&Stash{ThresholdBytes: 49152}, `{"threshold_bytes":49152,"type":"enabled"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := AgentConfig{Model: AnthropicModel{Model: "m"}, Stash: tc.stash}.Canonical()
+			body, err := config.publishJSON(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var published map[string]json.RawMessage
+			if err := json.Unmarshal(body, &published); err != nil {
+				t.Fatal(err)
+			}
+			if got := CanonicalJSON(string(published["stash"])); got != tc.want {
+				t.Errorf("published stash as %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // A version that answers no event setting at all reads as one denying every
 // event and granting no subscriptions, and as holding nothing besides.
 func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
@@ -329,6 +356,9 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	}
 	if got.Builtin.Time != nil {
 		t.Fatal("builtin.time read as granted")
+	}
+	if got.Stash != nil {
+		t.Fatal("stash read as enabled")
 	}
 	if names := unmanaged.Names(); len(names) != 0 {
 		t.Fatalf("read as holding %v besides", names)
@@ -377,6 +407,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": []}],
 	"volume": {"data": {"type": "disabled"}},
 	"attachments": {"type": "disabled"},
+	"stash": {"type": "disabled"},
 	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null, "time": null}
 }`
 	version := AgentVersion{ModelProviderID: "mp", Config: json.RawMessage(answered)}
@@ -402,6 +433,7 @@ func TestAVersionConfigHoldingAValueNoTypeSpellsIsRefused(t *testing.T) {
 		"a sandbox network":      {`"network": {"type": "none"}`, `"network": {"type": "vpn"}`},
 		"a function source":      {`{"type": "platform", "package": "files"}`, `{"type": "registry", "package": "files"}`},
 		"an attachments setting": {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "images"}`},
+		"a stash setting":        {`"type": "enabled", "threshold_bytes": 49152`, `"type": "paused", "threshold_bytes": 49152`},
 		"a display name setting": {`"when": "until_user_edits"`, `"when": "always"`},
 		"a widget":               {`{"type": "select"}`, `{"type": "slider"}`},
 	}
@@ -430,6 +462,7 @@ func TestAVersionConfigHoldingAFieldNoTypeNamesIsReadAndTheFieldNamed(t *testing
 		"an events grant field":     {`"events": {}`, `"events": {"limit": 4}`, "builtin.events.limit"},
 		"a function network field":  {`"hosts": ["api.github.com"]`, `"hosts": ["api.github.com"], "ports": [443]`, "functions[1].network.ports"},
 		"a volume root":             {`"data": {"type": "enabled"}`, `"data": {"type": "enabled"}, "scratch": {"type": "enabled"}`, "volume.scratch"},
+		"a stash field":             {`"threshold_bytes": 49152`, `"threshold_bytes": 49152, "preview_bytes": 512`, "stash.preview_bytes"},
 		"an attachments field":      {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "enabled", "max": 3}`, "attachments.max"},
 		"a custom widget field":     {`"description": "Pick a date."`, `"description": "Pick a date.", "icon": "cal"`, "builtin.ask_user.widgets[1].icon"},
 		"a built-in server":         {`"session_display_name"`, `"memory": {}, "session_display_name"`, "builtin.memory"},
