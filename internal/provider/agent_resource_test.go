@@ -68,6 +68,9 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	server := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow"}
 	reaching := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 	subscribing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{Events: &client.EventsGrant{}})
+	deferred := server
+	deferred.ToolLoading = client.ToolLoadingDeferred
+	deferring := anAgentGranting(ctx, t, []client.MCPGrant{deferred}, client.BuiltinGrants{})
 	server.DefaultEventPolicy, server.DefaultMaxEvents = "allow", client.AtMostEvents{Count: 50}
 	server.Events = []client.EventRule{{Name: "push", Policy: "deny"}}
 	allowing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
@@ -90,6 +93,7 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 			"default_event_policy": types.StringNull(),
 			"default_max_events":   types.ObjectNull(eventLimitType.AttrTypes),
 			"events":               types.ListNull(eventRuleType),
+			"tool_loading":         types.StringNull(),
 		}),
 	})
 
@@ -108,6 +112,7 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"event subscriptions granted":    {subscribing, reaching, true},
 		"a server's events allowed":      {allowing, reaching, true},
 		"another default limit":          {unlimiting, allowing, true},
+		"a server's tools deferred":      {deferring, reaching, true},
 		"the clock granted":              {clocked, state, true},
 		"timers allowed on the clock":    {timing, clocked, true},
 		"no event policy, or deny":       {reaching, policyless, false},
@@ -169,6 +174,9 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 	if budget := thinking["enabled"].(map[string]any)["budget_tokens"]; budget != 4.0 {
 		t.Fatalf("thinking = %v", thinking)
 	}
+	if loading := state["mcp_servers"].([]any)[0].(map[string]any)["tool_loading"]; loading != "eager" {
+		t.Fatalf("mcp_servers[0].tool_loading = %v", loading)
+	}
 
 	versionless := `{
 		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": null, "system_prompt": null,
@@ -185,7 +193,7 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 
 // A state holding no event attribute decodes under the schema, each one read
 // as null, so it needs no upgrade: the read that follows fills them in.
-func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
+func TestAStateHoldingNoEventAttributeOrToolLoadingDecodes(t *testing.T) {
 	state := `{
 		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": "mp", "system_prompt": null,
 		"model": {
@@ -212,7 +220,8 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 	if diags.HasError() {
 		t.Fatalf("reading the config: %v", diags)
 	}
-	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny}
+	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny,
+		ToolLoading: client.ToolLoadingEager}
 	if !reflect.DeepEqual(config.MCP[0], want) {
 		t.Fatalf("mcp_servers[0] read as %+v, want %+v", config.MCP[0], want)
 	}

@@ -278,6 +278,16 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 				"default_max_events": eventLimitAttribute("The limit of every event `default_event_policy` " +
 					"covers: required where that policy is not `deny`, and refused where it is."),
 				"events": eventsAttribute(),
+				"tool_loading": schema.StringAttribute{
+					Optional: true,
+					Computed: true,
+					Description: "When the server's tools are declared to the model: `eager`, every one from the " +
+						"start, or `deferred`, where the model sees the groups they belong to and declares the ones " +
+						"it needs by searching. A tool whose definition carries `_meta[\"ai.subako/always_load\"] = true` is " +
+						"declared from the start either way. Defaults to `eager`.",
+					Default:    stringdefault.StaticString(client.ToolLoadingEager),
+					Validators: oneOf(client.ToolLoadings),
+				},
 			},
 		},
 	}
@@ -291,6 +301,7 @@ var mcpServerType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"default_event_policy": types.StringType,
 	"default_max_events":   eventLimitType,
 	"events":               types.ListType{ElemType: eventRuleType},
+	"tool_loading":         types.StringType,
 }}
 
 func skillsAttribute() schema.ListNestedAttribute {

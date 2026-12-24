@@ -42,10 +42,11 @@ type configBody struct {
 }
 
 // publishBody is `PublishAgentVersionBody`: the config with the model
-// provider beside it. It is configBody but for the event settings, which a
-// publish leaves out where they say nothing: the server refuses a field it
-// does not name, and one that names no event setting reads a body without
-// them exactly as one that names them reads their defaults.
+// provider beside it. It is configBody but for the event settings and an MCP
+// server's tool loading, which a publish leaves out where they say nothing:
+// the server refuses a field it does not name, and one that names none of
+// them reads a body without them exactly as one that names them reads their
+// defaults.
 type publishBody struct {
 	ModelProviderID string              `json:"model_provider_id"`
 	SystemPrompt    *string             `json:"system_prompt"`
@@ -87,7 +88,8 @@ func (c AgentConfig) publishJSON(carried map[string]json.RawMessage) ([]byte, er
 }
 
 // publishBody is the config as a publish sends it: every field of
-// versionBody, each event setting only where it says something.
+// versionBody, each event setting and tool loading only where it says
+// something.
 func (c AgentConfig) publishBody() (publishBody, error) {
 	full, err := c.versionBody()
 	if err != nil {
@@ -285,6 +287,9 @@ func (c AgentConfig) Canonical() AgentConfig {
 			grant.DefaultEventPolicy = PolicyDeny
 		}
 		grant.Events = nilIfEmpty(grant.Events)
+		if grant.ToolLoading == "" {
+			grant.ToolLoading = ToolLoadingEager
+		}
 		out.MCP = append(out.MCP, grant)
 	}
 	out.Skills = nilIfEmpty(slices.Clone(c.Skills))
@@ -652,6 +657,13 @@ const PolicyDeny = "deny"
 // Policy actions, as `PolicyActionBody` spells them.
 var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
 
+const (
+	ToolLoadingEager    = "eager"
+	ToolLoadingDeferred = "deferred"
+)
+
+var ToolLoadings = []string{ToolLoadingEager, ToolLoadingDeferred}
+
 // MCPGrant is `McpGrantBody`. DefaultEventPolicy covers every event Events
 // does not name; left empty it is `deny`, which with no rules is what the
 // server reads a grant naming neither as. DefaultMaxEvents is the limit of
@@ -664,6 +676,7 @@ type MCPGrant struct {
 	DefaultEventPolicy string
 	DefaultMaxEvents   EventLimit
 	Events             []EventRule
+	ToolLoading        string
 }
 
 type mcpGrantJSON struct {
@@ -674,6 +687,7 @@ type mcpGrantJSON struct {
 	DefaultEventPolicy string          `json:"default_event_policy"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events"`
 	Events             []EventRule     `json:"events"`
+	ToolLoading        string          `json:"tool_loading"`
 }
 
 // MarshalJSON writes the grant in full, as a version answers it: no tool and
@@ -704,17 +718,21 @@ func (g MCPGrant) body() (mcpGrantJSON, error) {
 		DefaultEventPolicy: g.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             g.Events,
+		ToolLoading:        g.ToolLoading,
 	}, nil
 }
 
 func (g *MCPGrant) UnmarshalJSON(data []byte) error {
-	var raw mcpGrantJSON
+	raw := mcpGrantJSON{ToolLoading: ToolLoadingEager}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	limit, err := decodeOptionalLimit(raw.DefaultMaxEvents)
 	if err != nil {
 		return fmt.Errorf("default_max_events: %w", err)
+	}
+	if err := oneOf("tool loading", raw.ToolLoading, ToolLoadings...); err != nil {
+		return fmt.Errorf("mcp grant %q: %w", raw.Name, err)
 	}
 	*g = MCPGrant{
 		Name:               raw.Name,
@@ -724,12 +742,14 @@ func (g *MCPGrant) UnmarshalJSON(data []byte) error {
 		DefaultEventPolicy: raw.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             raw.Events,
+		ToolLoading:        raw.ToolLoading,
 	}
 	return nil
 }
 
 // publishedMCPGrant is an MCPGrant as a publish sends it: without a default
-// event policy of `deny`, its absent limit, or an empty list of event rules.
+// event policy of `deny`, its absent limit, an empty list of event rules, or
+// a tool loading of `eager`.
 type publishedMCPGrant struct {
 	Name               string          `json:"name"`
 	URL                string          `json:"url"`
@@ -738,6 +758,7 @@ type publishedMCPGrant struct {
 	DefaultEventPolicy string          `json:"default_event_policy,omitempty"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events,omitempty"`
 	Events             []EventRule     `json:"events,omitempty"`
+	ToolLoading        string          `json:"tool_loading,omitempty"`
 }
 
 func (g MCPGrant) published() (publishedMCPGrant, error) {
@@ -751,6 +772,9 @@ func (g MCPGrant) published() (publishedMCPGrant, error) {
 	}
 	if g.DefaultMaxEvents == nil {
 		written.DefaultMaxEvents = nil
+	}
+	if written.ToolLoading == ToolLoadingEager {
+		written.ToolLoading = ""
 	}
 	return written, nil
 }

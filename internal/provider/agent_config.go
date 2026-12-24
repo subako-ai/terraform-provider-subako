@@ -82,6 +82,7 @@ type mcpServerModel struct {
 	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
 	DefaultMaxEvents   *eventLimitModel `tfsdk:"default_max_events"`
 	Events             []eventRuleModel `tfsdk:"events"`
+	ToolLoading        types.String     `tfsdk:"tool_loading"`
 }
 
 type skillGrantModel struct {
@@ -228,6 +229,7 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
 			DefaultMaxEvents:   server.DefaultMaxEvents.wire(&diags),
 			Events:             eventRules(server.Events, &diags),
+			ToolLoading:        server.ToolLoading.ValueString(),
 		})
 	}
 	for _, skill := range skills {
@@ -582,6 +584,7 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
 			DefaultMaxEvents:   eventLimitOf(grant.DefaultMaxEvents),
 			Events:             eventRuleModels(grant.Events),
+			ToolLoading:        types.StringValue(grant.ToolLoading),
 		})
 	}
 	m.MCPServers, d = types.ListValueFrom(ctx, mcpServerType, servers)

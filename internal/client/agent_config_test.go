@@ -24,7 +24,8 @@ const versionConfig = `{
 		"default_event_policy": "require_approval", "default_max_events": {"kind": "at_most", "count": 50}, "events": [
 			{"name": "push", "policy": "allow", "max_events": {"kind": "unlimited"}},
 			{"name": "issue.opened", "policy": "deny"}
-		]
+		],
+		"tool_loading": "deferred"
 	}],
 	"skills": [{"name": "docs", "skill_id": "sk", "version": {"type": "pinned", "number": 2}}],
 	"sandboxes": [{
@@ -71,7 +72,7 @@ func fullConfig() AgentConfig {
 			Tools:              []ToolRule{{Name: "t", Policy: "deny"}},
 			DefaultEventPolicy: "require_approval", DefaultMaxEvents: AtMostEvents{Count: 50}, Events: []EventRule{
 				{Name: "push", Policy: "allow", MaxEvents: UnlimitedEvents{}}, {Name: "issue.opened", Policy: "deny"},
-			}}},
+			}, ToolLoading: ToolLoadingDeferred}},
 		Skills: []SkillGrant{{Name: "docs", SkillID: "sk", Version: int64p(2)}},
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
 			DefaultPolicy: "allow"}},
@@ -143,7 +144,8 @@ func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 
 // Every value left out is written as the server would read it, and an
 // empty list as an empty list, which the server takes where it refuses null.
-// Every default is published but the event settings', which are left out.
+// Every default is published but the event settings' and an MCP server's tool
+// loading, which are left out.
 func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	body, err := AgentConfig{ModelProviderID: "mp", Model: OpenAIResponsesModel{Model: "gpt", MaxTokens: 1, ContextWindow: 2}}.publishBody()
 	if err != nil {
@@ -168,7 +170,7 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 	}.Canonical()
 	want := AgentConfig{
 		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
-		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny}},
+		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny, ToolLoading: ToolLoadingEager}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
 		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}}},
 		Volume:      VolumeConfig{Data: VolumeDataDisabled},
@@ -258,6 +260,16 @@ func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
 	}
 }
 
+func TestAPublishLeavesOutEagerToolLoading(t *testing.T) {
+	body, err := eventsConfig(MCPGrant{Name: "gh", ToolLoading: ToolLoadingEager}, BuiltinGrants{}).publishJSON(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "tool_loading") {
+		t.Fatalf("published %s, which names tool_loading", body)
+	}
+}
+
 // A publish names the clock only where it is granted, and its event policy
 // only where it says something.
 func TestAPublishNamesTheClockOnlyWhereItIsGranted(t *testing.T) {
@@ -320,7 +332,8 @@ func TestAVersionAnsweringNoEventSettingReadsAsDenyingThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := MCPGrant{Name: "docs", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: PolicyDeny}
+	want := MCPGrant{Name: "docs", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: PolicyDeny,
+		ToolLoading: ToolLoadingEager}
 	if !reflect.DeepEqual(got.MCP[0], want) {
 		t.Fatalf("mcp[0] read as %+v, want %+v", got.MCP[0], want)
 	}
@@ -369,7 +382,7 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 	"model": {"format": "openai_responses", "model": "gpt", "max_tokens": 1, "context_window": 2,
 		"image_input": "supported", "reasoning_effort": null},
 	"mcp": [{"name": "docs", "url": "https://mcp", "default_policy": "allow", "tools": [],
-		"default_event_policy": "deny", "events": []}],
+		"default_event_policy": "deny", "events": [], "tool_loading": "eager"}],
 	"skills": [{"name": "review", "skill_id": "sk", "version": {"type": "latest"}}],
 	"sandboxes": [{"name": "build", "environment": {"type": "platform", "release": "2026"},
 		"network": {"type": "unrestricted"}, "default_policy": "allow", "tools": []}],
@@ -399,6 +412,7 @@ func TestAVersionConfigHoldingAValueNoTypeSpellsIsRefused(t *testing.T) {
 		"an image input":         {`"image_input": "unsupported"`, `"image_input": "video"`},
 		"a version pin":          {`"type": "pinned", "number": 2`, `"type": "range", "number": 2`},
 		"an environment":         {`{"type": "platform", "release": "2026"}`, `{"type": "workspace", "release": "2026"}`},
+		"a tool loading":         {`"tool_loading": "deferred"`, `"tool_loading": "lazy"`},
 		"a sandbox network":      {`"network": {"type": "none"}`, `"network": {"type": "vpn"}`},
 		"a function source":      {`{"type": "platform", "package": "files"}`, `{"type": "registry", "package": "files"}`},
 		"an attachments setting": {`"attachments": {"type": "enabled"}`, `"attachments": {"type": "images"}`},

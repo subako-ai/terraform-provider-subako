@@ -337,6 +337,62 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 	})
 }
 
+func checkLatestToolLoading(api *fakeAPI, want string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		config, err := latestConfig(api, s)
+		if err != nil {
+			return err
+		}
+		got, _ := json.Marshal(config["mcp"].([]any)[0].(map[string]any)["tool_loading"])
+		if string(got) != want {
+			return fmt.Errorf("the version holds mcp[0].tool_loading %s, want %s", got, want)
+		}
+		return nil
+	}
+}
+
+func TestToolLoadingReadsBackAsWritten(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	holds := func(want string) []statecheck.StateCheck {
+		return []statecheck.StateCheck{statecheck.ExpectKnownValue("subako_agent.a",
+			tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey("tool_loading"), knownvalue.StringExact(want))}
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config:            head + eventsAgentHCL("", ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 1), checkLatestToolLoading(api, `"eager"`)),
+				ConfigStateChecks: holds("eager"),
+			},
+			{
+				Config:           head + eventsAgentHCL(`    tool_loading = "eager"`, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            checkVersionCount(api, 1),
+			},
+			{
+				Config:            head + eventsAgentHCL(`    tool_loading = "deferred"`, ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 2), checkLatestToolLoading(api, `"deferred"`)),
+				ConfigStateChecks: holds("deferred"),
+			},
+			{
+				ResourceName:      "subako_agent.a",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config:            head + eventsAgentHCL("", ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 3), checkLatestToolLoading(api, `"eager"`)),
+				ConfigStateChecks: holds("eager"),
+			},
+		},
+	})
+}
+
 // checkLatestClock compares the newest version's `builtin.time`, as JSON.
 func checkLatestClock(api *fakeAPI, want string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
@@ -505,6 +561,7 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
     default_max_events   = { unlimited = {} }`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow", max_events = { unlimited = {} } }]`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    tool_loading = "deferred"`, ""), ExpectError: refused},
 		},
 	})
 }

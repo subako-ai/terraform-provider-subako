@@ -61,7 +61,8 @@ type fakeAPI struct {
 	// provider meets once the API has grown.
 	laterConfigFields map[string]any
 	// withoutEventSettings makes the server one whose agent config names no
-	// event setting: it refuses a publish naming one and answers none.
+	// event setting and no tool loading: it refuses a publish naming one and
+	// answers none.
 	withoutEventSettings bool
 }
 
@@ -324,7 +325,7 @@ func (a *fakeAPI) putSecurity(r *http.Request, args []string) (int, any) {
 // publishedConfig reads a publish body as the server does: a field the
 // config does not name is refused, and the version answers every field, one
 // left out at the default the server reads it as. A server withoutEvents
-// names no event setting, and no clock.
+// names no event setting, no clock, and no tool loading.
 func publishedConfig(body map[string]any, later map[string]any, withoutEvents bool) (map[string]any, error) {
 	config := map[string]any{}
 	for k, v := range body {
@@ -346,6 +347,7 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 		fields["builtin"].(map[string]any)["time"] = nil
 		builtin["events"], builtin["time"] = nil, nil
 		mcp["default_event_policy"], mcp["default_max_events"], mcp["events"] = "deny", nil, []any{}
+		mcp["tool_loading"] = "eager"
 	}
 	for name, def := range later {
 		fields[name] = def
