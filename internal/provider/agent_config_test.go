@@ -81,6 +81,7 @@ resource "subako_agent" "a" {
       timeout_secs     = 120
       network          = { allowlist = { hosts = ["api.example.test"] } }
       http_credentials = ["https://api.example.test"]
+      tool_loading     = "deferred"
     },
   ]
 
@@ -171,17 +172,20 @@ func TestAFullConfigReadsBackAsWritten(t *testing.T) {
 						functions := config["functions"].([]any)
 						files, _ := json.Marshal(functions[0])
 						if want := `{"default_policy":"allow","http_credentials":[],"name":"files","network":{"type":"none"},` +
-							`"source":{"package":"files","type":"platform"},"timeout_secs":null,"tools":[]}`; string(files) != want {
+							`"source":{"package":"files","type":"platform"},"timeout_secs":null,"tool_loading":"eager","tools":[]}`; string(files) != want {
 							return fmt.Errorf("the files grant is %s, want %s", files, want)
 						}
 						words := functions[1].(map[string]any)
+						if words["tool_loading"] != "deferred" {
+							return fmt.Errorf("the words grant holds tool_loading %v", words["tool_loading"])
+						}
 						source := words["source"].(map[string]any)
 						if source["type"] != "workspace" || source["function_id"] != s.RootModule().Resources["subako_function.f"].Primary.ID {
 							return fmt.Errorf("the words grant names source %v", source)
 						}
 						model, _ := json.Marshal(config["model"])
 						if want := `{"context_window":1000000,"effort":"high","format":"anthropic","image_input":"unsupported",` +
-							`"max_tokens":8192,"model":"claude-sonnet-5","thinking":{"type":"adaptive"}}`; string(model) != want {
+							`"max_tokens":8192,"mid_conversation_tools":"unsupported","model":"claude-sonnet-5","thinking":{"type":"adaptive"}}`; string(model) != want {
 							return fmt.Errorf("the model is %s, want %s", model, want)
 						}
 						return nil
@@ -337,6 +341,140 @@ func TestEventSettingsReadBackAsWritten(t *testing.T) {
 	})
 }
 
+func checkLatestToolLoading(api *fakeAPI, want string) resource.TestCheckFunc {
+	return func(s *terraform.State) error {
+		config, err := latestConfig(api, s)
+		if err != nil {
+			return err
+		}
+		got, _ := json.Marshal(config["mcp"].([]any)[0].(map[string]any)["tool_loading"])
+		if string(got) != want {
+			return fmt.Errorf("the version holds mcp[0].tool_loading %s, want %s", got, want)
+		}
+		return nil
+	}
+}
+
+func TestToolLoadingReadsBackAsWritten(t *testing.T) {
+	api, server := newFakeAPI(t)
+	head := providerBlock(server.URL, api.workspaceID)
+	holds := func(want string) []statecheck.StateCheck {
+		return []statecheck.StateCheck{statecheck.ExpectKnownValue("subako_agent.a",
+			tfjsonpath.New("mcp_servers").AtSliceIndex(0).AtMapKey("tool_loading"), knownvalue.StringExact(want))}
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		TerraformVersionChecks:   versionChecks,
+		ProtoV6ProviderFactories: factories,
+		CheckDestroy:             checkEmpty(api),
+		Steps: []resource.TestStep{
+			{
+				Config:            head + eventsAgentHCL("", ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 1), checkLatestToolLoading(api, `"eager"`)),
+				ConfigStateChecks: holds("eager"),
+			},
+			{
+				Config:           head + eventsAgentHCL(`    tool_loading = "eager"`, ""),
+				ConfigPlanChecks: resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}},
+				Check:            checkVersionCount(api, 1),
+			},
+			{
+				Config:            head + eventsAgentHCL(`    tool_loading = "deferred"`, ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 2), checkLatestToolLoading(api, `"deferred"`)),
+				ConfigStateChecks: holds("deferred"),
+			},
+			{
+				ResourceName:      "subako_agent.a",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
+			{
+				Config:            head + eventsAgentHCL("", ""),
+				Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 3), checkLatestToolLoading(api, `"eager"`)),
+				ConfigStateChecks: holds("eager"),
+			},
+		},
+	})
+}
+
+// modelSettingHCL is an agent whose model speaks format and carries the
+// setting given.
+func modelSettingHCL(format, setting string) string {
+	return fmt.Sprintf(`
+resource "subako_agent" "a" {
+  name              = "support"
+  model_provider_id = %q
+  model = {
+    %s = {
+      name           = "m"
+      max_tokens     = 8192
+      context_window = 1000000
+      %s
+    }
+  }
+}
+`, platformProviderID, format, setting)
+}
+
+func TestMidConversationToolsReadBackAsWritten(t *testing.T) {
+	for _, format := range []string{"anthropic", "openai_responses"} {
+		t.Run(format, func(t *testing.T) {
+			api, server := newFakeAPI(t)
+			head := providerBlock(server.URL, api.workspaceID)
+			emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+			stored := func(want string) resource.TestCheckFunc {
+				return func(s *terraform.State) error {
+					config, err := latestConfig(api, s)
+					if err != nil {
+						return err
+					}
+					if got := config["model"].(map[string]any)["mid_conversation_tools"]; got != want {
+						return fmt.Errorf("the version holds model.mid_conversation_tools %v, want %s", got, want)
+					}
+					return nil
+				}
+			}
+			holds := func(want string) []statecheck.StateCheck {
+				return []statecheck.StateCheck{statecheck.ExpectKnownValue("subako_agent.a",
+					tfjsonpath.New("model").AtMapKey(format).AtMapKey("mid_conversation_tools"), knownvalue.StringExact(want))}
+			}
+
+			resource.UnitTest(t, resource.TestCase{
+				TerraformVersionChecks:   versionChecks,
+				ProtoV6ProviderFactories: factories,
+				CheckDestroy:             checkEmpty(api),
+				Steps: []resource.TestStep{
+					{
+						Config:            head + modelSettingHCL(format, ""),
+						Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 1), stored("unsupported")),
+						ConfigStateChecks: holds("unsupported"),
+					},
+					{
+						Config:           head + modelSettingHCL(format, `mid_conversation_tools = "unsupported"`),
+						ConfigPlanChecks: emptyPlan,
+						Check:            checkVersionCount(api, 1),
+					},
+					{
+						Config:            head + modelSettingHCL(format, `mid_conversation_tools = "supported"`),
+						Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 2), stored("supported")),
+						ConfigStateChecks: holds("supported"),
+					},
+					{
+						ResourceName:      "subako_agent.a",
+						ImportState:       true,
+						ImportStateVerify: true,
+					},
+					{
+						Config:            head + modelSettingHCL(format, ""),
+						Check:             resource.ComposeAggregateTestCheckFunc(checkVersionCount(api, 3), stored("unsupported")),
+						ConfigStateChecks: holds("unsupported"),
+					},
+				},
+			})
+		})
+	}
+}
+
 // checkLatestClock compares the newest version's `builtin.time`, as JSON.
 func checkLatestClock(api *fakeAPI, want string) resource.TestCheckFunc {
 	return func(s *terraform.State) error {
@@ -477,7 +615,7 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
 	api.withoutEventSettings = true
 	head := providerBlock(server.URL, api.workspaceID)
 	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
-	refused := regexp.MustCompile("unknown field")
+	refused := regexp.MustCompile(`unknown\s+field`)
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -505,6 +643,9 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
     default_max_events   = { unlimited = {} }`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow", max_events = { unlimited = {} } }]`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
+			{Config: head + eventsAgentHCL(`    tool_loading = "deferred"`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL("", `  functions = [{ name = "files", source = { platform = { package = "files" } }, default_policy = "allow", tool_loading = "deferred" }]`), ExpectError: refused},
+			{Config: head + modelSettingHCL("anthropic", `mid_conversation_tools = "supported"`), ExpectError: refused},
 		},
 	})
 }

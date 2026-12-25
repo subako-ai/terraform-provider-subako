@@ -184,13 +184,14 @@ func TestAgentPublishesAVersionOnlyWhenItsConfigChanges(t *testing.T) {
 					resource.TestCheckResourceAttrPair("subako_agent.a", "skills.0.skill_id", "subako_skill.s", "id"),
 					checkVersionCount(api, 1),
 					checkStoredModel(api, map[string]any{
-						"format":         "anthropic",
-						"model":          "claude-sonnet-5",
-						"max_tokens":     8192,
-						"context_window": 1000000,
-						"image_input":    "supported",
-						"thinking":       map[string]any{"type": "enabled", "budget_tokens": 1024},
-						"effort":         nil,
+						"format":                 "anthropic",
+						"model":                  "claude-sonnet-5",
+						"max_tokens":             8192,
+						"context_window":         1000000,
+						"image_input":            "supported",
+						"thinking":               map[string]any{"type": "enabled", "budget_tokens": 1024},
+						"effort":                 nil,
+						"mid_conversation_tools": "unsupported",
 					}),
 				),
 			},
@@ -1025,6 +1026,18 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
     name = "gh", url = "https://x", default_policy = "allow", default_event_policy = "allow"
     default_max_events = { at_most = { count = 0 } }
   }]`), `count`},
+		"a tool loading the server does not spell": {agentHCL(anthropicModelHCL + `
+  mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", tool_loading = "lazy" }]`),
+			`tool_loading value must be one of`},
+		"a function tool loading the server does not spell": {agentHCL(anthropicModelHCL + `
+  functions = [{ name = "f", source = { platform = { package = "files" } }, default_policy = "allow", tool_loading = "lazy" }]`),
+			`tool_loading value must be one of`},
+		"anthropic mid-conversation tools the server does not spell": {agentHCL(`  model = { anthropic = {
+    name = "c", max_tokens = 1, context_window = 2, mid_conversation_tools = "sometimes"
+  } }`), `mid_conversation_tools value must be one of`},
+		"openai mid-conversation tools the server does not spell": {agentHCL(`  model = { openai_responses = {
+    name = "gpt", max_tokens = 1, context_window = 2, mid_conversation_tools = "sometimes"
+  } }`), `mid_conversation_tools value must be one of`},
 		"timers allowed on the clock without a limit": {agentHCL(anthropicModelHCL + `
   builtin = { events = {}, time = { default_event_policy = "allow" } }`),
 			`default_max_events must be set where default_event_policy is "allow"`},

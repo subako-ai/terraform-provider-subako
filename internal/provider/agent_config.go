@@ -24,20 +24,22 @@ type agentModelConfig struct {
 }
 
 type anthropicModelConfig struct {
-	Name          types.String   `tfsdk:"name"`
-	MaxTokens     types.Int64    `tfsdk:"max_tokens"`
-	ContextWindow types.Int64    `tfsdk:"context_window"`
-	ImageInput    types.String   `tfsdk:"image_input"`
-	Thinking      *thinkingModel `tfsdk:"thinking"`
-	Effort        types.String   `tfsdk:"effort"`
+	Name                 types.String   `tfsdk:"name"`
+	MaxTokens            types.Int64    `tfsdk:"max_tokens"`
+	ContextWindow        types.Int64    `tfsdk:"context_window"`
+	ImageInput           types.String   `tfsdk:"image_input"`
+	MidConversationTools types.String   `tfsdk:"mid_conversation_tools"`
+	Thinking             *thinkingModel `tfsdk:"thinking"`
+	Effort               types.String   `tfsdk:"effort"`
 }
 
 type openaiResponsesModelConfig struct {
-	Name            types.String `tfsdk:"name"`
-	MaxTokens       types.Int64  `tfsdk:"max_tokens"`
-	ContextWindow   types.Int64  `tfsdk:"context_window"`
-	ImageInput      types.String `tfsdk:"image_input"`
-	ReasoningEffort types.String `tfsdk:"reasoning_effort"`
+	Name                 types.String `tfsdk:"name"`
+	MaxTokens            types.Int64  `tfsdk:"max_tokens"`
+	ContextWindow        types.Int64  `tfsdk:"context_window"`
+	ImageInput           types.String `tfsdk:"image_input"`
+	MidConversationTools types.String `tfsdk:"mid_conversation_tools"`
+	ReasoningEffort      types.String `tfsdk:"reasoning_effort"`
 }
 
 // emptyObject is a variant that carries no settings.
@@ -82,6 +84,7 @@ type mcpServerModel struct {
 	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
 	DefaultMaxEvents   *eventLimitModel `tfsdk:"default_max_events"`
 	Events             []eventRuleModel `tfsdk:"events"`
+	ToolLoading        types.String     `tfsdk:"tool_loading"`
 }
 
 type skillGrantModel struct {
@@ -114,6 +117,7 @@ type functionGrantModel struct {
 	TimeoutSecs     types.Int64          `tfsdk:"timeout_secs"`
 	Network         functionNetworkModel `tfsdk:"network"`
 	HTTPCredentials []types.String       `tfsdk:"http_credentials"`
+	ToolLoading     types.String         `tfsdk:"tool_loading"`
 }
 
 type functionSourceModel struct {
@@ -228,6 +232,7 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
 			DefaultMaxEvents:   server.DefaultMaxEvents.wire(&diags),
 			Events:             eventRules(server.Events, &diags),
+			ToolLoading:        server.ToolLoading.ValueString(),
 		})
 	}
 	for _, skill := range skills {
@@ -263,20 +268,22 @@ func (m agentModelConfig) wire(diags *diag.Diagnostics) client.ModelConfig {
 	switch {
 	case m.Anthropic != nil && m.OpenAIResponses == nil:
 		return client.AnthropicModel{
-			Model:         m.Anthropic.Name.ValueString(),
-			MaxTokens:     m.Anthropic.MaxTokens.ValueInt64(),
-			ContextWindow: m.Anthropic.ContextWindow.ValueInt64(),
-			ImageInput:    m.Anthropic.ImageInput.ValueString(),
-			Thinking:      m.Anthropic.Thinking.wire(diags),
-			Effort:        stringPointer(m.Anthropic.Effort),
+			Model:                m.Anthropic.Name.ValueString(),
+			MaxTokens:            m.Anthropic.MaxTokens.ValueInt64(),
+			ContextWindow:        m.Anthropic.ContextWindow.ValueInt64(),
+			ImageInput:           m.Anthropic.ImageInput.ValueString(),
+			MidConversationTools: m.Anthropic.MidConversationTools.ValueString(),
+			Thinking:             m.Anthropic.Thinking.wire(diags),
+			Effort:               stringPointer(m.Anthropic.Effort),
 		}
 	case m.OpenAIResponses != nil && m.Anthropic == nil:
 		return client.OpenAIResponsesModel{
-			Model:           m.OpenAIResponses.Name.ValueString(),
-			MaxTokens:       m.OpenAIResponses.MaxTokens.ValueInt64(),
-			ContextWindow:   m.OpenAIResponses.ContextWindow.ValueInt64(),
-			ImageInput:      m.OpenAIResponses.ImageInput.ValueString(),
-			ReasoningEffort: stringPointer(m.OpenAIResponses.ReasoningEffort),
+			Model:                m.OpenAIResponses.Name.ValueString(),
+			MaxTokens:            m.OpenAIResponses.MaxTokens.ValueInt64(),
+			ContextWindow:        m.OpenAIResponses.ContextWindow.ValueInt64(),
+			ImageInput:           m.OpenAIResponses.ImageInput.ValueString(),
+			MidConversationTools: m.OpenAIResponses.MidConversationTools.ValueString(),
+			ReasoningEffort:      stringPointer(m.OpenAIResponses.ReasoningEffort),
 		}
 	}
 	ambiguous(diags, "model")
@@ -372,6 +379,7 @@ func (f functionGrantModel) wire(diags *diag.Diagnostics) client.FunctionGrant {
 		Tools:           toolRules(f.Tools),
 		TimeoutSecs:     int64Pointer(f.TimeoutSecs),
 		HTTPCredentials: stringValues(f.HTTPCredentials),
+		ToolLoading:     f.ToolLoading.ValueString(),
 	}
 	switch source := f.Source; {
 	case source.Platform != nil:
@@ -476,20 +484,22 @@ func modelOf(model client.ModelConfig) agentModelConfig {
 	switch m := model.(type) {
 	case client.AnthropicModel:
 		return agentModelConfig{Anthropic: &anthropicModelConfig{
-			Name:          types.StringValue(m.Model),
-			MaxTokens:     types.Int64Value(m.MaxTokens),
-			ContextWindow: types.Int64Value(m.ContextWindow),
-			ImageInput:    types.StringValue(m.ImageInput),
-			Thinking:      thinkingOf(m.Thinking),
-			Effort:        types.StringPointerValue(m.Effort),
+			Name:                 types.StringValue(m.Model),
+			MaxTokens:            types.Int64Value(m.MaxTokens),
+			ContextWindow:        types.Int64Value(m.ContextWindow),
+			ImageInput:           types.StringValue(m.ImageInput),
+			MidConversationTools: types.StringValue(m.MidConversationTools),
+			Thinking:             thinkingOf(m.Thinking),
+			Effort:               types.StringPointerValue(m.Effort),
 		}}
 	case client.OpenAIResponsesModel:
 		return agentModelConfig{OpenAIResponses: &openaiResponsesModelConfig{
-			Name:            types.StringValue(m.Model),
-			MaxTokens:       types.Int64Value(m.MaxTokens),
-			ContextWindow:   types.Int64Value(m.ContextWindow),
-			ImageInput:      types.StringValue(m.ImageInput),
-			ReasoningEffort: types.StringPointerValue(m.ReasoningEffort),
+			Name:                 types.StringValue(m.Model),
+			MaxTokens:            types.Int64Value(m.MaxTokens),
+			ContextWindow:        types.Int64Value(m.ContextWindow),
+			ImageInput:           types.StringValue(m.ImageInput),
+			MidConversationTools: types.StringValue(m.MidConversationTools),
+			ReasoningEffort:      types.StringPointerValue(m.ReasoningEffort),
 		}}
 	}
 	return agentModelConfig{}
@@ -502,6 +512,7 @@ func functionGrantOf(grant client.FunctionGrant) functionGrantModel {
 		Tools:           toolRuleModels(grant.Tools),
 		TimeoutSecs:     optionalInt64(grant.TimeoutSecs),
 		HTTPCredentials: stringModels(grant.HTTPCredentials),
+		ToolLoading:     types.StringValue(grant.ToolLoading),
 	}
 	switch source := grant.Source.(type) {
 	case client.PlatformFunction:
@@ -582,6 +593,7 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
 			DefaultMaxEvents:   eventLimitOf(grant.DefaultMaxEvents),
 			Events:             eventRuleModels(grant.Events),
+			ToolLoading:        types.StringValue(grant.ToolLoading),
 		})
 	}
 	m.MCPServers, d = types.ListValueFrom(ctx, mcpServerType, servers)

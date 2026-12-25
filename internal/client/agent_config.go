@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,10 +43,11 @@ type configBody struct {
 }
 
 // publishBody is `PublishAgentVersionBody`: the config with the model
-// provider beside it. It is configBody but for the event settings, which a
+// provider beside it. It is configBody but for the event settings and the tool
+// loading of a grant and the mid-conversation tools of a model, which a
 // publish leaves out where they say nothing: the server refuses a field it
-// does not name, and one that names no event setting reads a body without
-// them exactly as one that names them reads their defaults.
+// does not name, and one that names none of them reads a body without them
+// exactly as one that names them reads their defaults.
 type publishBody struct {
 	ModelProviderID string              `json:"model_provider_id"`
 	SystemPrompt    *string             `json:"system_prompt"`
@@ -53,7 +55,7 @@ type publishBody struct {
 	MCP             []publishedMCPGrant `json:"mcp"`
 	Skills          []SkillGrant        `json:"skills"`
 	Sandboxes       []SandboxGrant      `json:"sandboxes"`
-	Functions       []FunctionGrant     `json:"functions"`
+	Functions       []functionGrantJSON `json:"functions"`
 	Volume          VolumeConfig        `json:"volume"`
 	Attachments     Attachments         `json:"attachments"`
 	Builtin         publishedBuiltin    `json:"builtin"`
@@ -87,8 +89,10 @@ func (c AgentConfig) publishJSON(carried map[string]json.RawMessage) ([]byte, er
 }
 
 // publishBody is the config as a publish sends it: every field of
-// versionBody, each event setting only where it says something.
+// versionBody, each event setting, tool loading and mid-conversation tools
+// only where it says something.
 func (c AgentConfig) publishBody() (publishBody, error) {
+	c.Model = publishedModel(c.Model)
 	full, err := c.versionBody()
 	if err != nil {
 		return publishBody{}, err
@@ -99,6 +103,12 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 			return publishBody{}, err
 		}
 	}
+	functions := make([]functionGrantJSON, len(full.Functions))
+	for i, grant := range full.Functions {
+		if functions[i], err = grant.published(); err != nil {
+			return publishBody{}, err
+		}
+	}
 	return publishBody{
 		ModelProviderID: c.ModelProviderID,
 		SystemPrompt:    full.SystemPrompt,
@@ -106,7 +116,7 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 		MCP:             mcp,
 		Skills:          full.Skills,
 		Sandboxes:       full.Sandboxes,
-		Functions:       full.Functions,
+		Functions:       functions,
 		Volume:          full.Volume,
 		Attachments:     full.Attachments,
 		Builtin:         publishedBuiltin(full.Builtin),
@@ -285,6 +295,9 @@ func (c AgentConfig) Canonical() AgentConfig {
 			grant.DefaultEventPolicy = PolicyDeny
 		}
 		grant.Events = nilIfEmpty(grant.Events)
+		if grant.ToolLoading == "" {
+			grant.ToolLoading = ToolLoadingEager
+		}
 		out.MCP = append(out.MCP, grant)
 	}
 	out.Skills = nilIfEmpty(slices.Clone(c.Skills))
@@ -302,6 +315,9 @@ func (c AgentConfig) Canonical() AgentConfig {
 		grant.HTTPCredentials = nilIfEmpty(grant.HTTPCredentials)
 		if grant.Network == nil {
 			grant.Network = NoNetwork{}
+		}
+		if grant.ToolLoading == "" {
+			grant.ToolLoading = ToolLoadingEager
 		}
 		out.Functions = append(out.Functions, grant)
 	}
@@ -388,6 +404,13 @@ const (
 // ImageInputs are the spellings of `ImageInputBody`.
 var ImageInputs = []string{ImageInputSupported, ImageInputUnsupported}
 
+const (
+	MidConversationToolsSupported   = "supported"
+	MidConversationToolsUnsupported = "unsupported"
+)
+
+var MidConversationTools = []string{MidConversationToolsSupported, MidConversationToolsUnsupported}
+
 // AnthropicEfforts are the spellings of `AnthropicEffortBody`.
 var AnthropicEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
@@ -408,21 +431,23 @@ type ModelConfig interface {
 // AnthropicModel is `AnthropicModelBody`. A nil Thinking or Effort takes the
 // model's own default.
 type AnthropicModel struct {
-	Model         string
-	MaxTokens     int64
-	ContextWindow int64
-	ImageInput    string
-	Thinking      AnthropicThinking
-	Effort        *string
+	Model                string
+	MaxTokens            int64
+	ContextWindow        int64
+	ImageInput           string
+	MidConversationTools string
+	Thinking             AnthropicThinking
+	Effort               *string
 }
 
 // OpenAIResponsesModel is `OpenaiResponsesModelBody`.
 type OpenAIResponsesModel struct {
-	Model           string
-	MaxTokens       int64
-	ContextWindow   int64
-	ImageInput      string
-	ReasoningEffort *string
+	Model                string
+	MaxTokens            int64
+	ContextWindow        int64
+	ImageInput           string
+	MidConversationTools string
+	ReasoningEffort      *string
 }
 
 func (AnthropicModel) Format() string       { return FormatAnthropic }
@@ -432,22 +457,24 @@ func (AnthropicModel) sealedModelConfig()       {}
 func (OpenAIResponsesModel) sealedModelConfig() {}
 
 type anthropicBody struct {
-	Format        string          `json:"format"`
-	Model         string          `json:"model"`
-	MaxTokens     int64           `json:"max_tokens"`
-	ContextWindow int64           `json:"context_window"`
-	ImageInput    string          `json:"image_input"`
-	Thinking      json.RawMessage `json:"thinking"`
-	Effort        *string         `json:"effort"`
+	Format               string          `json:"format"`
+	Model                string          `json:"model"`
+	MaxTokens            int64           `json:"max_tokens"`
+	ContextWindow        int64           `json:"context_window"`
+	ImageInput           string          `json:"image_input"`
+	MidConversationTools string          `json:"mid_conversation_tools,omitempty"`
+	Thinking             json.RawMessage `json:"thinking"`
+	Effort               *string         `json:"effort"`
 }
 
 type openaiResponsesBody struct {
-	Format          string  `json:"format"`
-	Model           string  `json:"model"`
-	MaxTokens       int64   `json:"max_tokens"`
-	ContextWindow   int64   `json:"context_window"`
-	ImageInput      string  `json:"image_input"`
-	ReasoningEffort *string `json:"reasoning_effort"`
+	Format               string  `json:"format"`
+	Model                string  `json:"model"`
+	MaxTokens            int64   `json:"max_tokens"`
+	ContextWindow        int64   `json:"context_window"`
+	ImageInput           string  `json:"image_input"`
+	MidConversationTools string  `json:"mid_conversation_tools,omitempty"`
+	ReasoningEffort      *string `json:"reasoning_effort"`
 }
 
 func (m AnthropicModel) MarshalJSON() ([]byte, error) {
@@ -460,24 +487,26 @@ func (m AnthropicModel) MarshalJSON() ([]byte, error) {
 		thinking = encoded
 	}
 	return json.Marshal(anthropicBody{
-		Format:        m.Format(),
-		Model:         m.Model,
-		MaxTokens:     m.MaxTokens,
-		ContextWindow: m.ContextWindow,
-		ImageInput:    imageInputOrDefault(m.ImageInput),
-		Thinking:      thinking,
-		Effort:        m.Effort,
+		Format:               m.Format(),
+		Model:                m.Model,
+		MaxTokens:            m.MaxTokens,
+		ContextWindow:        m.ContextWindow,
+		ImageInput:           imageInputOrDefault(m.ImageInput),
+		MidConversationTools: m.MidConversationTools,
+		Thinking:             thinking,
+		Effort:               m.Effort,
 	})
 }
 
 func (m OpenAIResponsesModel) MarshalJSON() ([]byte, error) {
 	return json.Marshal(openaiResponsesBody{
-		Format:          m.Format(),
-		Model:           m.Model,
-		MaxTokens:       m.MaxTokens,
-		ContextWindow:   m.ContextWindow,
-		ImageInput:      imageInputOrDefault(m.ImageInput),
-		ReasoningEffort: m.ReasoningEffort,
+		Format:               m.Format(),
+		Model:                m.Model,
+		MaxTokens:            m.MaxTokens,
+		ContextWindow:        m.ContextWindow,
+		ImageInput:           imageInputOrDefault(m.ImageInput),
+		MidConversationTools: m.MidConversationTools,
+		ReasoningEffort:      m.ReasoningEffort,
 	})
 }
 
@@ -499,11 +528,14 @@ func decodeModel(data []byte) (ModelConfig, error) {
 	}
 	switch format {
 	case FormatAnthropic:
-		var body anthropicBody
+		body := anthropicBody{MidConversationTools: MidConversationToolsUnsupported}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
 		if err := oneOf("image input", body.ImageInput, ImageInputs...); err != nil {
+			return nil, err
+		}
+		if err := oneOf("mid-conversation tools", body.MidConversationTools, MidConversationTools...); err != nil {
 			return nil, err
 		}
 		if body.Effort != nil {
@@ -518,19 +550,23 @@ func decodeModel(data []byte) (ModelConfig, error) {
 			}
 		}
 		return AnthropicModel{
-			Model:         body.Model,
-			MaxTokens:     body.MaxTokens,
-			ContextWindow: body.ContextWindow,
-			ImageInput:    body.ImageInput,
-			Thinking:      thinking,
-			Effort:        body.Effort,
+			Model:                body.Model,
+			MaxTokens:            body.MaxTokens,
+			ContextWindow:        body.ContextWindow,
+			ImageInput:           body.ImageInput,
+			MidConversationTools: body.MidConversationTools,
+			Thinking:             thinking,
+			Effort:               body.Effort,
 		}, nil
 	case FormatOpenAIResponses:
-		var body openaiResponsesBody
+		body := openaiResponsesBody{MidConversationTools: MidConversationToolsUnsupported}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
 		if err := oneOf("image input", body.ImageInput, ImageInputs...); err != nil {
+			return nil, err
+		}
+		if err := oneOf("mid-conversation tools", body.MidConversationTools, MidConversationTools...); err != nil {
 			return nil, err
 		}
 		if body.ReasoningEffort != nil {
@@ -539,11 +575,12 @@ func decodeModel(data []byte) (ModelConfig, error) {
 			}
 		}
 		return OpenAIResponsesModel{
-			Model:           body.Model,
-			MaxTokens:       body.MaxTokens,
-			ContextWindow:   body.ContextWindow,
-			ImageInput:      body.ImageInput,
-			ReasoningEffort: body.ReasoningEffort,
+			Model:                body.Model,
+			MaxTokens:            body.MaxTokens,
+			ContextWindow:        body.ContextWindow,
+			ImageInput:           body.ImageInput,
+			MidConversationTools: body.MidConversationTools,
+			ReasoningEffort:      body.ReasoningEffort,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown model format %q", format)
@@ -554,9 +591,29 @@ func canonicalModel(model ModelConfig) ModelConfig {
 	switch m := model.(type) {
 	case AnthropicModel:
 		m.ImageInput = imageInputOrDefault(m.ImageInput)
+		m.MidConversationTools = cmp.Or(m.MidConversationTools, MidConversationToolsUnsupported)
 		return m
 	case OpenAIResponsesModel:
 		m.ImageInput = imageInputOrDefault(m.ImageInput)
+		m.MidConversationTools = cmp.Or(m.MidConversationTools, MidConversationToolsUnsupported)
+		return m
+	}
+	return model
+}
+
+// publishedModel is the model as a publish sends it: without mid-conversation
+// tools of `unsupported`.
+func publishedModel(model ModelConfig) ModelConfig {
+	switch m := model.(type) {
+	case AnthropicModel:
+		if m.MidConversationTools == MidConversationToolsUnsupported {
+			m.MidConversationTools = ""
+		}
+		return m
+	case OpenAIResponsesModel:
+		if m.MidConversationTools == MidConversationToolsUnsupported {
+			m.MidConversationTools = ""
+		}
 		return m
 	}
 	return model
@@ -652,6 +709,13 @@ const PolicyDeny = "deny"
 // Policy actions, as `PolicyActionBody` spells them.
 var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
 
+const (
+	ToolLoadingEager    = "eager"
+	ToolLoadingDeferred = "deferred"
+)
+
+var ToolLoadings = []string{ToolLoadingEager, ToolLoadingDeferred}
+
 // MCPGrant is `McpGrantBody`. DefaultEventPolicy covers every event Events
 // does not name; left empty it is `deny`, which with no rules is what the
 // server reads a grant naming neither as. DefaultMaxEvents is the limit of
@@ -664,6 +728,7 @@ type MCPGrant struct {
 	DefaultEventPolicy string
 	DefaultMaxEvents   EventLimit
 	Events             []EventRule
+	ToolLoading        string
 }
 
 type mcpGrantJSON struct {
@@ -674,6 +739,7 @@ type mcpGrantJSON struct {
 	DefaultEventPolicy string          `json:"default_event_policy"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events"`
 	Events             []EventRule     `json:"events"`
+	ToolLoading        string          `json:"tool_loading"`
 }
 
 // MarshalJSON writes the grant in full, as a version answers it: no tool and
@@ -704,17 +770,21 @@ func (g MCPGrant) body() (mcpGrantJSON, error) {
 		DefaultEventPolicy: g.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             g.Events,
+		ToolLoading:        g.ToolLoading,
 	}, nil
 }
 
 func (g *MCPGrant) UnmarshalJSON(data []byte) error {
-	var raw mcpGrantJSON
+	raw := mcpGrantJSON{ToolLoading: ToolLoadingEager}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	limit, err := decodeOptionalLimit(raw.DefaultMaxEvents)
 	if err != nil {
 		return fmt.Errorf("default_max_events: %w", err)
+	}
+	if err := oneOf("tool loading", raw.ToolLoading, ToolLoadings...); err != nil {
+		return fmt.Errorf("mcp grant %q: %w", raw.Name, err)
 	}
 	*g = MCPGrant{
 		Name:               raw.Name,
@@ -724,12 +794,14 @@ func (g *MCPGrant) UnmarshalJSON(data []byte) error {
 		DefaultEventPolicy: raw.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             raw.Events,
+		ToolLoading:        raw.ToolLoading,
 	}
 	return nil
 }
 
 // publishedMCPGrant is an MCPGrant as a publish sends it: without a default
-// event policy of `deny`, its absent limit, or an empty list of event rules.
+// event policy of `deny`, its absent limit, an empty list of event rules, or
+// a tool loading of `eager`.
 type publishedMCPGrant struct {
 	Name               string          `json:"name"`
 	URL                string          `json:"url"`
@@ -738,6 +810,7 @@ type publishedMCPGrant struct {
 	DefaultEventPolicy string          `json:"default_event_policy,omitempty"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events,omitempty"`
 	Events             []EventRule     `json:"events,omitempty"`
+	ToolLoading        string          `json:"tool_loading,omitempty"`
 }
 
 func (g MCPGrant) published() (publishedMCPGrant, error) {
@@ -751,6 +824,9 @@ func (g MCPGrant) published() (publishedMCPGrant, error) {
 	}
 	if g.DefaultMaxEvents == nil {
 		written.DefaultMaxEvents = nil
+	}
+	if written.ToolLoading == ToolLoadingEager {
+		written.ToolLoading = ""
 	}
 	return written, nil
 }
@@ -1010,6 +1086,7 @@ type FunctionGrant struct {
 	TimeoutSecs     *int64
 	Network         FunctionNetwork
 	HTTPCredentials []string
+	ToolLoading     string
 }
 
 type functionGrantJSON struct {
@@ -1020,12 +1097,31 @@ type functionGrantJSON struct {
 	TimeoutSecs     *int64          `json:"timeout_secs"`
 	Network         json.RawMessage `json:"network"`
 	HTTPCredentials []string        `json:"http_credentials"`
+	ToolLoading     string          `json:"tool_loading,omitempty"`
 }
 
 func (g FunctionGrant) MarshalJSON() ([]byte, error) {
-	source, err := json.Marshal(g.Source)
+	body, err := g.body()
 	if err != nil {
 		return nil, err
+	}
+	return json.Marshal(body)
+}
+
+// published is the grant as a publish sends it: without a tool loading of
+// `eager`.
+func (g FunctionGrant) published() (functionGrantJSON, error) {
+	body, err := g.body()
+	if body.ToolLoading == ToolLoadingEager {
+		body.ToolLoading = ""
+	}
+	return body, err
+}
+
+func (g FunctionGrant) body() (functionGrantJSON, error) {
+	source, err := json.Marshal(g.Source)
+	if err != nil {
+		return functionGrantJSON{}, err
 	}
 	var reach FunctionNetwork = NoNetwork{}
 	if g.Network != nil {
@@ -1033,9 +1129,9 @@ func (g FunctionGrant) MarshalJSON() ([]byte, error) {
 	}
 	network, err := json.Marshal(reach)
 	if err != nil {
-		return nil, err
+		return functionGrantJSON{}, err
 	}
-	return json.Marshal(functionGrantJSON{
+	return functionGrantJSON{
 		Name:            g.Name,
 		Source:          source,
 		DefaultPolicy:   g.DefaultPolicy,
@@ -1043,11 +1139,12 @@ func (g FunctionGrant) MarshalJSON() ([]byte, error) {
 		TimeoutSecs:     g.TimeoutSecs,
 		Network:         network,
 		HTTPCredentials: orEmpty(g.HTTPCredentials),
-	})
+		ToolLoading:     g.ToolLoading,
+	}, nil
 }
 
 func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
-	var raw functionGrantJSON
+	raw := functionGrantJSON{ToolLoading: ToolLoadingEager}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
@@ -1059,6 +1156,9 @@ func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("function grant %q: %w", raw.Name, err)
 	}
+	if err := oneOf("tool loading", raw.ToolLoading, ToolLoadings...); err != nil {
+		return fmt.Errorf("function grant %q: %w", raw.Name, err)
+	}
 	*g = FunctionGrant{
 		Name:            raw.Name,
 		Source:          source,
@@ -1067,6 +1167,7 @@ func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
 		TimeoutSecs:     raw.TimeoutSecs,
 		Network:         network,
 		HTTPCredentials: raw.HTTPCredentials,
+		ToolLoading:     raw.ToolLoading,
 	}
 	return nil
 }

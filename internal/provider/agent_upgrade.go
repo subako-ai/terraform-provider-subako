@@ -64,9 +64,11 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 		anthropic["thinking"] = thinking
 		anthropic["effort"] = nil
 		anthropic["image_input"] = client.ImageInputSupported
+		anthropic["mid_conversation_tools"] = client.MidConversationToolsUnsupported
 	}
 	if openai, ok := model[client.FormatOpenAIResponses].(map[string]any); ok {
 		openai["image_input"] = client.ImageInputSupported
+		openai["mid_conversation_tools"] = client.MidConversationToolsUnsupported
 	}
 
 	servers, _ := state["mcp_servers"].([]any)
@@ -81,6 +83,7 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 		grant["default_event_policy"] = client.PolicyDeny
 		grant["default_max_events"] = nil
 		grant["events"] = []any{}
+		grant["tool_loading"] = client.ToolLoadingEager
 	}
 	for _, name := range []string{"mcp_servers", "skills"} {
 		if state[name] == nil {

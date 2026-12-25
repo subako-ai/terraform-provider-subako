@@ -191,6 +191,17 @@ func modelAttribute() schema.SingleNestedAttribute {
 			Validators:  oneOf(client.ImageInputs),
 		}
 	}
+	midConversationTools := func() schema.StringAttribute {
+		return schema.StringAttribute{
+			Optional: true,
+			Computed: true,
+			Description: "Whether the model takes tools and system messages added in the middle of a conversation: `supported` or `unsupported`. " +
+				"Where it does, tools a session gains are sent at the end of the conversation, which keeps the prompt cache; " +
+				"a model that does not may refuse the request. Defaults to `unsupported`.",
+			Default:    stringdefault.StaticString(client.MidConversationToolsUnsupported),
+			Validators: oneOf(client.MidConversationTools),
+		}
+	}
 	return schema.SingleNestedAttribute{
 		Required: true,
 		Description: "The model the agent runs, as exactly one of `anthropic` and " +
@@ -212,7 +223,8 @@ func modelAttribute() schema.SingleNestedAttribute {
 					Description: "The most the model reads at once.",
 					Validators:  tokenCountValidators(),
 				},
-				"image_input": imageInput(),
+				"image_input":            imageInput(),
+				"mid_conversation_tools": midConversationTools(),
 				"thinking": schema.SingleNestedAttribute{
 					Optional: true,
 					Description: "How the model thinks before it answers, as exactly one of `adaptive`, " +
@@ -246,7 +258,8 @@ func modelAttribute() schema.SingleNestedAttribute {
 					Required:   true,
 					Validators: tokenCountValidators(),
 				},
-				"image_input": imageInput(),
+				"image_input":            imageInput(),
+				"mid_conversation_tools": midConversationTools(),
 				"reasoning_effort": schema.StringAttribute{
 					Optional:    true,
 					Description: "Left unset, the model's own default.",
@@ -278,8 +291,22 @@ func mcpServersAttribute() schema.ListNestedAttribute {
 				"default_max_events": eventLimitAttribute("The limit of every event `default_event_policy` " +
 					"covers: required where that policy is not `deny`, and refused where it is."),
 				"events": eventsAttribute(),
+				"tool_loading": toolLoadingAttribute("When the server's tools are declared to the model: `eager`, every " +
+					"one from the start, or `deferred`, where the model sees the groups they belong to and declares the " +
+					"ones it needs by searching. A tool whose definition carries `_meta[\"ai.subako/always_load\"] = true` " +
+					"is declared from the start either way."),
 			},
 		},
+	}
+}
+
+func toolLoadingAttribute(description string) schema.StringAttribute {
+	return schema.StringAttribute{
+		Optional:    true,
+		Computed:    true,
+		Description: description + " Defaults to `eager`.",
+		Default:     stringdefault.StaticString(client.ToolLoadingEager),
+		Validators:  oneOf(client.ToolLoadings),
 	}
 }
 
@@ -291,6 +318,7 @@ var mcpServerType = types.ObjectType{AttrTypes: map[string]attr.Type{
 	"default_event_policy": types.StringType,
 	"default_max_events":   eventLimitType,
 	"events":               types.ListType{ElemType: eventRuleType},
+	"tool_loading":         types.StringType,
 }}
 
 func skillsAttribute() schema.ListNestedAttribute {
@@ -403,6 +431,7 @@ var (
 		"timeout_secs":     types.Int64Type,
 		"network":          functionNetworkType,
 		"http_credentials": types.ListType{ElemType: types.StringType},
+		"tool_loading":     types.StringType,
 	}}
 )
 
@@ -495,6 +524,9 @@ func functionsAttribute() schema.ListNestedAttribute {
 					// CODESYNC(function-http-credentials-len)
 					Validators: []validator.List{listvalidator.SizeAtMost(16)},
 				},
+				"tool_loading": toolLoadingAttribute("When the package's tools are declared to the model: `eager`, " +
+					"every one from the start, or `deferred`, where the model sees the package's name and " +
+					"description and declares the tools it needs by searching."),
 			},
 		},
 	}

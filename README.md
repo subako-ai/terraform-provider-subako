@@ -205,6 +205,29 @@ builtin = {
 }
 ```
 
+The `tool_loading` of an MCP server says when its tools are declared to the
+model. `eager`, the default, declares every one from the start; with `deferred`
+the model sees the groups they belong to, each with a line of description, and
+declares the tools it needs by searching. A tool names its group in its
+definition, as `_meta["ai.subako/tool_group"] = { name, description }`, and
+belongs to its server's own group without one. A tool whose definition carries
+`_meta["ai.subako/always_load"] = true` is declared from the start either way:
+
+```hcl
+mcp_servers = [{
+  name           = "github"
+  url            = "https://api.githubcopilot.com/mcp/"
+  default_policy = "allow"
+  tool_loading   = "deferred"
+}]
+```
+
+An entry of `functions` takes the same `tool_loading`. A package's tools belong
+to one group, described by the package's own description.
+
+A model's `mid_conversation_tools`, `unsupported` by default, says whether it
+takes tools and system messages added in the middle of a conversation.
+
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for
 the values you meant.
