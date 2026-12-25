@@ -61,8 +61,8 @@ type fakeAPI struct {
 	// provider meets once the API has grown.
 	laterConfigFields map[string]any
 	// withoutEventSettings makes the server one whose agent config names no
-	// event setting and no tool loading: it refuses a publish naming one and
-	// answers none.
+	// event setting, no clock, no tool loading and no mid-conversation tools:
+	// it refuses a publish naming one and answers none.
 	withoutEventSettings bool
 }
 

@@ -97,6 +97,20 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		}),
 	})
 
+	filing := func(loading string) agentModel {
+		var m agentModel
+		if diags := setAgentConfig(ctx, &m, client.AgentConfig{
+			ModelProviderID: platformProviderID,
+			Model:           client.AnthropicModel{Model: "claude"},
+			Functions: []client.FunctionGrant{{Name: "files", Source: client.PlatformFunction{Package: "files"},
+				DefaultPolicy: "allow", ToolLoading: loading}},
+		}.Canonical()); diags.HasError() {
+			t.Fatalf("building the agent: %v", diags)
+		}
+		return m
+	}
+	filed, filedLater := filing(client.ToolLoadingEager), filing(client.ToolLoadingDeferred)
+
 	modelled := func(model client.ModelConfig) agentModel {
 		var m agentModel
 		if diags := setAgentConfig(ctx, &m, client.AgentConfig{ModelProviderID: platformProviderID, Model: model}.Canonical()); diags.HasError() {
@@ -124,6 +138,7 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"a server's events allowed":      {allowing, reaching, true},
 		"another default limit":          {unlimiting, allowing, true},
 		"a server's tools deferred":      {deferring, reaching, true},
+		"a function's tools deferred":    {filedLater, filed, true},
 		"anthropic taking tools later":   {claudeTaking, claude, true},
 		"openai taking tools later":      {gptTaking, gpt, true},
 		"the clock granted":              {clocked, state, true},

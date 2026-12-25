@@ -615,7 +615,7 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
 	api.withoutEventSettings = true
 	head := providerBlock(server.URL, api.workspaceID)
 	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
-	refused := regexp.MustCompile("unknown field")
+	refused := regexp.MustCompile(`unknown\s+field`)
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -644,6 +644,7 @@ func TestAConfigWithoutEventSettingsPublishesToAServerWithoutThem(t *testing.T) 
 			{Config: head + eventsAgentHCL(`    events = [{ name = "push", policy = "allow", max_events = { unlimited = {} } }]`, ""), ExpectError: refused},
 			{Config: head + eventsAgentHCL("", `  builtin = { events = {} }`), ExpectError: refused},
 			{Config: head + eventsAgentHCL(`    tool_loading = "deferred"`, ""), ExpectError: refused},
+			{Config: head + eventsAgentHCL("", `  functions = [{ name = "files", source = { platform = { package = "files" } }, default_policy = "allow", tool_loading = "deferred" }]`), ExpectError: refused},
 			{Config: head + modelSettingHCL("anthropic", `mid_conversation_tools = "supported"`), ExpectError: refused},
 		},
 	})
