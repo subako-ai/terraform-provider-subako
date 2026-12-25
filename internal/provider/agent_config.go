@@ -24,20 +24,22 @@ type agentModelConfig struct {
 }
 
 type anthropicModelConfig struct {
-	Name          types.String   `tfsdk:"name"`
-	MaxTokens     types.Int64    `tfsdk:"max_tokens"`
-	ContextWindow types.Int64    `tfsdk:"context_window"`
-	ImageInput    types.String   `tfsdk:"image_input"`
-	Thinking      *thinkingModel `tfsdk:"thinking"`
-	Effort        types.String   `tfsdk:"effort"`
+	Name                 types.String   `tfsdk:"name"`
+	MaxTokens            types.Int64    `tfsdk:"max_tokens"`
+	ContextWindow        types.Int64    `tfsdk:"context_window"`
+	ImageInput           types.String   `tfsdk:"image_input"`
+	MidConversationTools types.String   `tfsdk:"mid_conversation_tools"`
+	Thinking             *thinkingModel `tfsdk:"thinking"`
+	Effort               types.String   `tfsdk:"effort"`
 }
 
 type openaiResponsesModelConfig struct {
-	Name            types.String `tfsdk:"name"`
-	MaxTokens       types.Int64  `tfsdk:"max_tokens"`
-	ContextWindow   types.Int64  `tfsdk:"context_window"`
-	ImageInput      types.String `tfsdk:"image_input"`
-	ReasoningEffort types.String `tfsdk:"reasoning_effort"`
+	Name                 types.String `tfsdk:"name"`
+	MaxTokens            types.Int64  `tfsdk:"max_tokens"`
+	ContextWindow        types.Int64  `tfsdk:"context_window"`
+	ImageInput           types.String `tfsdk:"image_input"`
+	MidConversationTools types.String `tfsdk:"mid_conversation_tools"`
+	ReasoningEffort      types.String `tfsdk:"reasoning_effort"`
 }
 
 // emptyObject is a variant that carries no settings.
@@ -266,20 +268,22 @@ func (m agentModelConfig) wire(diags *diag.Diagnostics) client.ModelConfig {
 	switch {
 	case m.Anthropic != nil && m.OpenAIResponses == nil:
 		return client.AnthropicModel{
-			Model:         m.Anthropic.Name.ValueString(),
-			MaxTokens:     m.Anthropic.MaxTokens.ValueInt64(),
-			ContextWindow: m.Anthropic.ContextWindow.ValueInt64(),
-			ImageInput:    m.Anthropic.ImageInput.ValueString(),
-			Thinking:      m.Anthropic.Thinking.wire(diags),
-			Effort:        stringPointer(m.Anthropic.Effort),
+			Model:                m.Anthropic.Name.ValueString(),
+			MaxTokens:            m.Anthropic.MaxTokens.ValueInt64(),
+			ContextWindow:        m.Anthropic.ContextWindow.ValueInt64(),
+			ImageInput:           m.Anthropic.ImageInput.ValueString(),
+			MidConversationTools: m.Anthropic.MidConversationTools.ValueString(),
+			Thinking:             m.Anthropic.Thinking.wire(diags),
+			Effort:               stringPointer(m.Anthropic.Effort),
 		}
 	case m.OpenAIResponses != nil && m.Anthropic == nil:
 		return client.OpenAIResponsesModel{
-			Model:           m.OpenAIResponses.Name.ValueString(),
-			MaxTokens:       m.OpenAIResponses.MaxTokens.ValueInt64(),
-			ContextWindow:   m.OpenAIResponses.ContextWindow.ValueInt64(),
-			ImageInput:      m.OpenAIResponses.ImageInput.ValueString(),
-			ReasoningEffort: stringPointer(m.OpenAIResponses.ReasoningEffort),
+			Model:                m.OpenAIResponses.Name.ValueString(),
+			MaxTokens:            m.OpenAIResponses.MaxTokens.ValueInt64(),
+			ContextWindow:        m.OpenAIResponses.ContextWindow.ValueInt64(),
+			ImageInput:           m.OpenAIResponses.ImageInput.ValueString(),
+			MidConversationTools: m.OpenAIResponses.MidConversationTools.ValueString(),
+			ReasoningEffort:      stringPointer(m.OpenAIResponses.ReasoningEffort),
 		}
 	}
 	ambiguous(diags, "model")
@@ -480,20 +484,22 @@ func modelOf(model client.ModelConfig) agentModelConfig {
 	switch m := model.(type) {
 	case client.AnthropicModel:
 		return agentModelConfig{Anthropic: &anthropicModelConfig{
-			Name:          types.StringValue(m.Model),
-			MaxTokens:     types.Int64Value(m.MaxTokens),
-			ContextWindow: types.Int64Value(m.ContextWindow),
-			ImageInput:    types.StringValue(m.ImageInput),
-			Thinking:      thinkingOf(m.Thinking),
-			Effort:        types.StringPointerValue(m.Effort),
+			Name:                 types.StringValue(m.Model),
+			MaxTokens:            types.Int64Value(m.MaxTokens),
+			ContextWindow:        types.Int64Value(m.ContextWindow),
+			ImageInput:           types.StringValue(m.ImageInput),
+			MidConversationTools: types.StringValue(m.MidConversationTools),
+			Thinking:             thinkingOf(m.Thinking),
+			Effort:               types.StringPointerValue(m.Effort),
 		}}
 	case client.OpenAIResponsesModel:
 		return agentModelConfig{OpenAIResponses: &openaiResponsesModelConfig{
-			Name:            types.StringValue(m.Model),
-			MaxTokens:       types.Int64Value(m.MaxTokens),
-			ContextWindow:   types.Int64Value(m.ContextWindow),
-			ImageInput:      types.StringValue(m.ImageInput),
-			ReasoningEffort: types.StringPointerValue(m.ReasoningEffort),
+			Name:                 types.StringValue(m.Model),
+			MaxTokens:            types.Int64Value(m.MaxTokens),
+			ContextWindow:        types.Int64Value(m.ContextWindow),
+			ImageInput:           types.StringValue(m.ImageInput),
+			MidConversationTools: types.StringValue(m.MidConversationTools),
+			ReasoningEffort:      types.StringPointerValue(m.ReasoningEffort),
 		}}
 	}
 	return agentModelConfig{}

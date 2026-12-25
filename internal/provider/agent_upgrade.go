@@ -64,9 +64,11 @@ func upgradeAgentJSONV0(raw []byte) ([]byte, error) {
 		anthropic["thinking"] = thinking
 		anthropic["effort"] = nil
 		anthropic["image_input"] = client.ImageInputSupported
+		anthropic["mid_conversation_tools"] = client.MidConversationToolsUnsupported
 	}
 	if openai, ok := model[client.FormatOpenAIResponses].(map[string]any); ok {
 		openai["image_input"] = client.ImageInputSupported
+		openai["mid_conversation_tools"] = client.MidConversationToolsUnsupported
 	}
 
 	servers, _ := state["mcp_servers"].([]any)

@@ -225,6 +225,9 @@ mcp_servers = [{
 An entry of `functions` takes the same `tool_loading`. A package's tools belong
 to one group, described by the package's own description.
 
+A model's `mid_conversation_tools`, `unsupported` by default, says whether it
+takes tools and system messages added in the middle of a conversation.
+
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for
 the values you meant.

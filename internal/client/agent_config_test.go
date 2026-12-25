@@ -17,7 +17,8 @@ const versionConfig = `{
 	"system_prompt": "be brief",
 	"model": {
 		"format": "anthropic", "model": "claude-sonnet-5", "max_tokens": 8192, "context_window": 1000000,
-		"image_input": "unsupported", "thinking": {"type": "enabled", "budget_tokens": 1024}, "effort": "high"
+		"image_input": "unsupported", "mid_conversation_tools": "supported",
+		"thinking": {"type": "enabled", "budget_tokens": 1024}, "effort": "high"
 	},
 	"mcp": [{
 		"name": "gh", "url": "https://mcp", "default_policy": "require_approval", "tools": [{"name": "t", "policy": "deny"}],
@@ -67,7 +68,8 @@ func fullConfig() AgentConfig {
 		SystemPrompt:    strp("be brief"),
 		Model: AnthropicModel{
 			Model: "claude-sonnet-5", MaxTokens: 8192, ContextWindow: 1000000,
-			ImageInput: ImageInputUnsupported, Thinking: EnabledThinking{BudgetTokens: 1024}, Effort: strp("high"),
+			ImageInput: ImageInputUnsupported, MidConversationTools: MidConversationToolsSupported,
+			Thinking: EnabledThinking{BudgetTokens: 1024}, Effort: strp("high"),
 		},
 		MCP: []MCPGrant{{Name: "gh", URL: "https://mcp", DefaultPolicy: "require_approval",
 			Tools:              []ToolRule{{Name: "t", Policy: "deny"}},
@@ -146,8 +148,8 @@ func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 
 // Every value left out is written as the server would read it, and an
 // empty list as an empty list, which the server takes where it refuses null.
-// Every default is published but the event settings' and a grant's tool
-// loading, which are left out.
+// Every default is published but the event settings', a grant's tool loading
+// and a model's mid-conversation tools, which are left out.
 func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	body, err := AgentConfig{ModelProviderID: "mp", Model: OpenAIResponsesModel{Model: "gpt", MaxTokens: 1, ContextWindow: 2}}.publishBody()
 	if err != nil {
@@ -171,7 +173,7 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 		Functions: []FunctionGrant{{Name: "f", HTTPCredentials: []string{}}},
 	}.Canonical()
 	want := AgentConfig{
-		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
+		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported, MidConversationTools: MidConversationToolsUnsupported},
 		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny, ToolLoading: ToolLoadingEager}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
 		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}, ToolLoading: ToolLoadingEager}},
@@ -271,6 +273,71 @@ func TestAPublishLeavesOutEagerToolLoading(t *testing.T) {
 	}
 	if strings.Contains(string(body), "tool_loading") {
 		t.Fatalf("published %s, which names tool_loading", body)
+	}
+}
+
+func TestMidConversationToolsArePublishedOnlyWhereSupported(t *testing.T) {
+	for format, model := range map[string]func(tools string) ModelConfig{
+		FormatAnthropic:       func(tools string) ModelConfig { return AnthropicModel{Model: "m", MidConversationTools: tools} },
+		FormatOpenAIResponses: func(tools string) ModelConfig { return OpenAIResponsesModel{Model: "m", MidConversationTools: tools} },
+	} {
+		for tools, want := range map[string]string{
+			"": "", MidConversationToolsUnsupported: "", MidConversationToolsSupported: `"supported"`,
+		} {
+			t.Run(format+"/"+tools, func(t *testing.T) {
+				body, err := AgentConfig{Model: model(tools)}.Canonical().publishJSON(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var published struct {
+					Model map[string]json.RawMessage `json:"model"`
+				}
+				if err := json.Unmarshal(body, &published); err != nil {
+					t.Fatal(err)
+				}
+				got, named := published.Model["mid_conversation_tools"]
+				if named != (want != "") || string(got) != want {
+					t.Errorf("published model.mid_conversation_tools as %q (named: %t), want %q", got, named, want)
+				}
+			})
+		}
+	}
+}
+
+func TestAModelAnswerReadsItsMidConversationTools(t *testing.T) {
+	for format, toolsOf := range map[string]func(ModelConfig) string{
+		FormatAnthropic:       func(m ModelConfig) string { return m.(AnthropicModel).MidConversationTools },
+		FormatOpenAIResponses: func(m ModelConfig) string { return m.(OpenAIResponsesModel).MidConversationTools },
+	} {
+		for name, tc := range map[string]struct{ field, want string }{
+			"left out":    {``, MidConversationToolsUnsupported},
+			"unsupported": {`, "mid_conversation_tools": "unsupported"`, MidConversationToolsUnsupported},
+			"supported":   {`, "mid_conversation_tools": "supported"`, MidConversationToolsSupported},
+			"misspelled":  {`, "mid_conversation_tools": "sometimes"`, ""},
+		} {
+			t.Run(format+"/"+name, func(t *testing.T) {
+				answered := `{"model": {"format": "` + format + `", "model": "m", "max_tokens": 1, "context_window": 2,
+					"image_input": "supported"` + tc.field + `},
+					"volume": {"data": {"type": "disabled"}}, "attachments": {"type": "disabled"},
+					"builtin": {"session_display_name": {"when": "never"}, "ask_user": null}}`
+				config, unmanaged, err := (&AgentVersion{Config: json.RawMessage(answered)}).AgentConfig()
+				if tc.want == "" {
+					if err == nil || !strings.Contains(err.Error(), `unknown mid-conversation tools "sometimes"`) {
+						t.Fatalf("read with error %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := toolsOf(config.Model); got != tc.want {
+					t.Errorf("read as %q, want %q", got, tc.want)
+				}
+				if names := unmanaged.Names(); len(names) != 0 {
+					t.Errorf("read as holding %v besides", names)
+				}
+			})
+		}
 	}
 }
 

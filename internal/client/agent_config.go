@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,10 +44,10 @@ type configBody struct {
 
 // publishBody is `PublishAgentVersionBody`: the config with the model
 // provider beside it. It is configBody but for the event settings and the tool
-// loading of a grant, which a publish leaves out where they say nothing: the
-// server refuses a field it does not name, and one that names none of them
-// reads a body without them exactly as one that names them reads their
-// defaults.
+// loading of a grant and the mid-conversation tools of a model, which a
+// publish leaves out where they say nothing: the server refuses a field it
+// does not name, and one that names none of them reads a body without them
+// exactly as one that names them reads their defaults.
 type publishBody struct {
 	ModelProviderID string              `json:"model_provider_id"`
 	SystemPrompt    *string             `json:"system_prompt"`
@@ -88,9 +89,10 @@ func (c AgentConfig) publishJSON(carried map[string]json.RawMessage) ([]byte, er
 }
 
 // publishBody is the config as a publish sends it: every field of
-// versionBody, each event setting and tool loading only where it says
-// something.
+// versionBody, each event setting, tool loading and mid-conversation tools
+// only where it says something.
 func (c AgentConfig) publishBody() (publishBody, error) {
+	c.Model = publishedModel(c.Model)
 	full, err := c.versionBody()
 	if err != nil {
 		return publishBody{}, err
@@ -402,6 +404,13 @@ const (
 // ImageInputs are the spellings of `ImageInputBody`.
 var ImageInputs = []string{ImageInputSupported, ImageInputUnsupported}
 
+const (
+	MidConversationToolsSupported   = "supported"
+	MidConversationToolsUnsupported = "unsupported"
+)
+
+var MidConversationTools = []string{MidConversationToolsSupported, MidConversationToolsUnsupported}
+
 // AnthropicEfforts are the spellings of `AnthropicEffortBody`.
 var AnthropicEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
@@ -422,21 +431,23 @@ type ModelConfig interface {
 // AnthropicModel is `AnthropicModelBody`. A nil Thinking or Effort takes the
 // model's own default.
 type AnthropicModel struct {
-	Model         string
-	MaxTokens     int64
-	ContextWindow int64
-	ImageInput    string
-	Thinking      AnthropicThinking
-	Effort        *string
+	Model                string
+	MaxTokens            int64
+	ContextWindow        int64
+	ImageInput           string
+	MidConversationTools string
+	Thinking             AnthropicThinking
+	Effort               *string
 }
 
 // OpenAIResponsesModel is `OpenaiResponsesModelBody`.
 type OpenAIResponsesModel struct {
-	Model           string
-	MaxTokens       int64
-	ContextWindow   int64
-	ImageInput      string
-	ReasoningEffort *string
+	Model                string
+	MaxTokens            int64
+	ContextWindow        int64
+	ImageInput           string
+	MidConversationTools string
+	ReasoningEffort      *string
 }
 
 func (AnthropicModel) Format() string       { return FormatAnthropic }
@@ -446,22 +457,24 @@ func (AnthropicModel) sealedModelConfig()       {}
 func (OpenAIResponsesModel) sealedModelConfig() {}
 
 type anthropicBody struct {
-	Format        string          `json:"format"`
-	Model         string          `json:"model"`
-	MaxTokens     int64           `json:"max_tokens"`
-	ContextWindow int64           `json:"context_window"`
-	ImageInput    string          `json:"image_input"`
-	Thinking      json.RawMessage `json:"thinking"`
-	Effort        *string         `json:"effort"`
+	Format               string          `json:"format"`
+	Model                string          `json:"model"`
+	MaxTokens            int64           `json:"max_tokens"`
+	ContextWindow        int64           `json:"context_window"`
+	ImageInput           string          `json:"image_input"`
+	MidConversationTools string          `json:"mid_conversation_tools,omitempty"`
+	Thinking             json.RawMessage `json:"thinking"`
+	Effort               *string         `json:"effort"`
 }
 
 type openaiResponsesBody struct {
-	Format          string  `json:"format"`
-	Model           string  `json:"model"`
-	MaxTokens       int64   `json:"max_tokens"`
-	ContextWindow   int64   `json:"context_window"`
-	ImageInput      string  `json:"image_input"`
-	ReasoningEffort *string `json:"reasoning_effort"`
+	Format               string  `json:"format"`
+	Model                string  `json:"model"`
+	MaxTokens            int64   `json:"max_tokens"`
+	ContextWindow        int64   `json:"context_window"`
+	ImageInput           string  `json:"image_input"`
+	MidConversationTools string  `json:"mid_conversation_tools,omitempty"`
+	ReasoningEffort      *string `json:"reasoning_effort"`
 }
 
 func (m AnthropicModel) MarshalJSON() ([]byte, error) {
@@ -474,24 +487,26 @@ func (m AnthropicModel) MarshalJSON() ([]byte, error) {
 		thinking = encoded
 	}
 	return json.Marshal(anthropicBody{
-		Format:        m.Format(),
-		Model:         m.Model,
-		MaxTokens:     m.MaxTokens,
-		ContextWindow: m.ContextWindow,
-		ImageInput:    imageInputOrDefault(m.ImageInput),
-		Thinking:      thinking,
-		Effort:        m.Effort,
+		Format:               m.Format(),
+		Model:                m.Model,
+		MaxTokens:            m.MaxTokens,
+		ContextWindow:        m.ContextWindow,
+		ImageInput:           imageInputOrDefault(m.ImageInput),
+		MidConversationTools: m.MidConversationTools,
+		Thinking:             thinking,
+		Effort:               m.Effort,
 	})
 }
 
 func (m OpenAIResponsesModel) MarshalJSON() ([]byte, error) {
 	return json.Marshal(openaiResponsesBody{
-		Format:          m.Format(),
-		Model:           m.Model,
-		MaxTokens:       m.MaxTokens,
-		ContextWindow:   m.ContextWindow,
-		ImageInput:      imageInputOrDefault(m.ImageInput),
-		ReasoningEffort: m.ReasoningEffort,
+		Format:               m.Format(),
+		Model:                m.Model,
+		MaxTokens:            m.MaxTokens,
+		ContextWindow:        m.ContextWindow,
+		ImageInput:           imageInputOrDefault(m.ImageInput),
+		MidConversationTools: m.MidConversationTools,
+		ReasoningEffort:      m.ReasoningEffort,
 	})
 }
 
@@ -513,11 +528,14 @@ func decodeModel(data []byte) (ModelConfig, error) {
 	}
 	switch format {
 	case FormatAnthropic:
-		var body anthropicBody
+		body := anthropicBody{MidConversationTools: MidConversationToolsUnsupported}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
 		if err := oneOf("image input", body.ImageInput, ImageInputs...); err != nil {
+			return nil, err
+		}
+		if err := oneOf("mid-conversation tools", body.MidConversationTools, MidConversationTools...); err != nil {
 			return nil, err
 		}
 		if body.Effort != nil {
@@ -532,19 +550,23 @@ func decodeModel(data []byte) (ModelConfig, error) {
 			}
 		}
 		return AnthropicModel{
-			Model:         body.Model,
-			MaxTokens:     body.MaxTokens,
-			ContextWindow: body.ContextWindow,
-			ImageInput:    body.ImageInput,
-			Thinking:      thinking,
-			Effort:        body.Effort,
+			Model:                body.Model,
+			MaxTokens:            body.MaxTokens,
+			ContextWindow:        body.ContextWindow,
+			ImageInput:           body.ImageInput,
+			MidConversationTools: body.MidConversationTools,
+			Thinking:             thinking,
+			Effort:               body.Effort,
 		}, nil
 	case FormatOpenAIResponses:
-		var body openaiResponsesBody
+		body := openaiResponsesBody{MidConversationTools: MidConversationToolsUnsupported}
 		if err := json.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
 		if err := oneOf("image input", body.ImageInput, ImageInputs...); err != nil {
+			return nil, err
+		}
+		if err := oneOf("mid-conversation tools", body.MidConversationTools, MidConversationTools...); err != nil {
 			return nil, err
 		}
 		if body.ReasoningEffort != nil {
@@ -553,11 +575,12 @@ func decodeModel(data []byte) (ModelConfig, error) {
 			}
 		}
 		return OpenAIResponsesModel{
-			Model:           body.Model,
-			MaxTokens:       body.MaxTokens,
-			ContextWindow:   body.ContextWindow,
-			ImageInput:      body.ImageInput,
-			ReasoningEffort: body.ReasoningEffort,
+			Model:                body.Model,
+			MaxTokens:            body.MaxTokens,
+			ContextWindow:        body.ContextWindow,
+			ImageInput:           body.ImageInput,
+			MidConversationTools: body.MidConversationTools,
+			ReasoningEffort:      body.ReasoningEffort,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unknown model format %q", format)
@@ -568,9 +591,29 @@ func canonicalModel(model ModelConfig) ModelConfig {
 	switch m := model.(type) {
 	case AnthropicModel:
 		m.ImageInput = imageInputOrDefault(m.ImageInput)
+		m.MidConversationTools = cmp.Or(m.MidConversationTools, MidConversationToolsUnsupported)
 		return m
 	case OpenAIResponsesModel:
 		m.ImageInput = imageInputOrDefault(m.ImageInput)
+		m.MidConversationTools = cmp.Or(m.MidConversationTools, MidConversationToolsUnsupported)
+		return m
+	}
+	return model
+}
+
+// publishedModel is the model as a publish sends it: without mid-conversation
+// tools of `unsupported`.
+func publishedModel(model ModelConfig) ModelConfig {
+	switch m := model.(type) {
+	case AnthropicModel:
+		if m.MidConversationTools == MidConversationToolsUnsupported {
+			m.MidConversationTools = ""
+		}
+		return m
+	case OpenAIResponsesModel:
+		if m.MidConversationTools == MidConversationToolsUnsupported {
+			m.MidConversationTools = ""
+		}
 		return m
 	}
 	return model

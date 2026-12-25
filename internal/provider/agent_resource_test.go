@@ -97,6 +97,17 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		}),
 	})
 
+	modelled := func(model client.ModelConfig) agentModel {
+		var m agentModel
+		if diags := setAgentConfig(ctx, &m, client.AgentConfig{ModelProviderID: platformProviderID, Model: model}.Canonical()); diags.HasError() {
+			t.Fatalf("building the agent: %v", diags)
+		}
+		return m
+	}
+	claude, gpt := modelled(client.AnthropicModel{Model: "claude"}), modelled(client.OpenAIResponsesModel{Model: "gpt"})
+	claudeTaking := modelled(client.AnthropicModel{Model: "claude", MidConversationTools: client.MidConversationToolsSupported})
+	gptTaking := modelled(client.OpenAIResponsesModel{Model: "gpt", MidConversationTools: client.MidConversationToolsSupported})
+
 	// An agent whose versions were all published elsewhere, or none at all.
 	var versionless agentModel
 	clearAgentConfig(&versionless)
@@ -113,6 +124,8 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"a server's events allowed":      {allowing, reaching, true},
 		"another default limit":          {unlimiting, allowing, true},
 		"a server's tools deferred":      {deferring, reaching, true},
+		"anthropic taking tools later":   {claudeTaking, claude, true},
+		"openai taking tools later":      {gptTaking, gpt, true},
 		"the clock granted":              {clocked, state, true},
 		"timers allowed on the clock":    {timing, clocked, true},
 		"no event policy, or deny":       {reaching, policyless, false},
@@ -178,6 +191,27 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 		t.Fatalf("mcp_servers[0].tool_loading = %v", loading)
 	}
 
+	if tools := state["model"].(map[string]any)["anthropic"].(map[string]any)["mid_conversation_tools"]; tools != "unsupported" {
+		t.Fatalf("anthropic mid_conversation_tools = %v", tools)
+	}
+
+	openai := `{
+		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": "mp", "system_prompt": null,
+		"model": {"anthropic": null, "openai_responses": {"name": "gpt", "max_tokens": 8, "context_window": 16, "reasoning_effort": null}},
+		"mcp_servers": null, "skills": null, "allowed_origins": ["*"], "version": 1, "version_id": "v"
+	}`
+	upgraded, err = upgradeAgentJSONV0([]byte(openai))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tftypes.ValueFromJSONWithOpts(upgraded, stateType, tftypes.ValueFromJSONOpts{}); err != nil {
+		t.Fatalf("the upgraded openai state does not decode: %v\n%s", err, upgraded)
+	}
+	_ = json.Unmarshal(upgraded, &state)
+	if tools := state["model"].(map[string]any)["openai_responses"].(map[string]any)["mid_conversation_tools"]; tools != "unsupported" {
+		t.Fatalf("openai_responses mid_conversation_tools = %v", tools)
+	}
+
 	versionless := `{
 		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": null, "system_prompt": null,
 		"model": null, "mcp_servers": null, "skills": null, "allowed_origins": [], "version": null, "version_id": null
@@ -188,6 +222,50 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 	}
 	if _, err := tftypes.ValueFromJSONWithOpts(upgraded, stateType, tftypes.ValueFromJSONOpts{}); err != nil {
 		t.Fatalf("the upgraded versionless state does not decode: %v\n%s", err, upgraded)
+	}
+}
+
+// A state from before mid_conversation_tools decodes, and the config a plan
+// fills in at the default is no change against it.
+func TestAStateHoldingNoMidConversationToolsDecodesAsUnsupported(t *testing.T) {
+	ctx := context.Background()
+	schema := agentSchema()
+	for format, settings := range map[string]string{
+		"anthropic":        `"thinking": null, "effort": null`,
+		"openai_responses": `"reasoning_effort": null`,
+	} {
+		t.Run(format, func(t *testing.T) {
+			read := func(more string) agentModel {
+				t.Helper()
+				state := `{
+					"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": "mp", "system_prompt": null,
+					"model": {"` + format + `": {"name": "m", "max_tokens": 8, "context_window": 16, "image_input": "supported", ` + settings + more + `}},
+					"mcp_servers": [], "skills": [], "sandboxes": [], "functions": [],
+					"volume": {"data": "disabled"}, "attachments": "disabled",
+					"builtin": {"session_display_name": "never", "ask_user": null},
+					"allowed_origins": ["*"], "version": 1, "version_id": "v"
+				}`
+				raw, err := tftypes.ValueFromJSONWithOpts([]byte(state), schema.Type().TerraformType(ctx), tftypes.ValueFromJSONOpts{})
+				if err != nil {
+					t.Fatalf("the state does not decode: %v", err)
+				}
+				var m agentModel
+				if diags := (tfsdk.State{Raw: raw, Schema: schema}).Get(ctx, &m); diags.HasError() {
+					t.Fatalf("reading the state: %v", diags)
+				}
+				return m
+			}
+			held := read("")
+			for tools, want := range map[string]bool{"unsupported": false, "supported": true} {
+				changed, diags := configChanged(ctx, read(`, "mid_conversation_tools": "`+tools+`"`), held)
+				if diags.HasError() {
+					t.Fatalf("comparing: %v", diags)
+				}
+				if changed != want {
+					t.Errorf("a plan of %s against it: changed = %v, want %v", tools, changed, want)
+				}
+			}
+		})
 	}
 }
 
