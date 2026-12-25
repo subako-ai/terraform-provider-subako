@@ -205,9 +205,9 @@ builtin = {
 }
 ```
 
-Each server's `tool_loading` says when its tools are declared to the model.
-`eager`, the default, declares every one from the start; with `deferred` the
-model sees the groups they belong to, each with a line of description, and
+The `tool_loading` of an MCP server says when its tools are declared to the
+model. `eager`, the default, declares every one from the start; with `deferred`
+the model sees the groups they belong to, each with a line of description, and
 declares the tools it needs by searching. A tool names its group in its
 definition, as `_meta["ai.subako/tool_group"] = { name, description }`, and
 belongs to its server's own group without one. A tool whose definition carries
@@ -221,6 +221,9 @@ mcp_servers = [{
   tool_loading   = "deferred"
 }]
 ```
+
+An entry of `functions` takes the same `tool_loading`. A package's tools belong
+to one group, described by the package's own description.
 
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for

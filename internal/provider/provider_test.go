@@ -1028,6 +1028,9 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
 		"a tool loading the server does not spell": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "gh", url = "https://x", default_policy = "allow", tool_loading = "lazy" }]`),
 			`tool_loading value must be one of`},
+		"a function tool loading the server does not spell": {agentHCL(anthropicModelHCL + `
+  functions = [{ name = "f", source = { platform = { package = "files" } }, default_policy = "allow", tool_loading = "lazy" }]`),
+			`tool_loading value must be one of`},
 		"timers allowed on the clock without a limit": {agentHCL(anthropicModelHCL + `
   builtin = { events = {}, time = { default_event_policy = "allow" } }`),
 			`default_max_events must be set where default_event_policy is "allow"`},

@@ -40,7 +40,8 @@ const versionConfig = `{
 		{
 			"name": "gh", "source": {"type": "workspace", "function_id": "fn", "version": {"type": "latest"}},
 			"default_policy": "deny", "tools": [{"name": "merge", "policy": "require_approval"}], "timeout_secs": 120,
-			"network": {"type": "allowlist", "hosts": ["api.github.com"]}, "http_credentials": ["https://api.github.com"]
+			"network": {"type": "allowlist", "hosts": ["api.github.com"]}, "http_credentials": ["https://api.github.com"],
+			"tool_loading": "deferred"
 		}
 	],
 	"volume": {"data": {"type": "enabled"}},
@@ -77,12 +78,13 @@ func fullConfig() AgentConfig {
 		Sandboxes: []SandboxGrant{{Name: "build", Release: "2026", Network: SandboxNetworkNone,
 			DefaultPolicy: "allow"}},
 		Functions: []FunctionGrant{
-			{Name: "files", Source: PlatformFunction{Package: "files"}, DefaultPolicy: "allow", Network: NoNetwork{}},
+			{Name: "files", Source: PlatformFunction{Package: "files"}, DefaultPolicy: "allow", Network: NoNetwork{},
+				ToolLoading: ToolLoadingEager},
 			{
 				Name: "gh", Source: WorkspaceFunction{FunctionID: "fn"}, DefaultPolicy: "deny",
 				Tools:       []ToolRule{{Name: "merge", Policy: "require_approval"}},
 				TimeoutSecs: int64p(120), Network: AllowlistNetwork{Hosts: []string{"api.github.com"}},
-				HTTPCredentials: []string{"https://api.github.com"},
+				HTTPCredentials: []string{"https://api.github.com"}, ToolLoading: ToolLoadingDeferred,
 			},
 		},
 		Volume:      VolumeConfig{Data: VolumeDataEnabled},
@@ -144,7 +146,7 @@ func TestThePublishBodyIsTheShapeAVersionAnswers(t *testing.T) {
 
 // Every value left out is written as the server would read it, and an
 // empty list as an empty list, which the server takes where it refuses null.
-// Every default is published but the event settings' and an MCP server's tool
+// Every default is published but the event settings' and a grant's tool
 // loading, which are left out.
 func TestAMinimalConfigPublishesEveryDefault(t *testing.T) {
 	body, err := AgentConfig{ModelProviderID: "mp", Model: OpenAIResponsesModel{Model: "gpt", MaxTokens: 1, ContextWindow: 2}}.publishBody()
@@ -172,7 +174,7 @@ func TestCanonicalFoldsEmptyListsAndSpellsOutDefaults(t *testing.T) {
 		Model:       AnthropicModel{Model: "claude", ImageInput: ImageInputSupported},
 		MCP:         []MCPGrant{{Name: "x", DefaultEventPolicy: PolicyDeny, ToolLoading: ToolLoadingEager}},
 		Sandboxes:   []SandboxGrant{{Name: "s", Network: SandboxNetworkUnrestricted}},
-		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}}},
+		Functions:   []FunctionGrant{{Name: "f", Network: NoNetwork{}, ToolLoading: ToolLoadingEager}},
 		Volume:      VolumeConfig{Data: VolumeDataDisabled},
 		Attachments: AttachmentsDisabled,
 		Builtin:     BuiltinGrants{SessionDisplayName: DisplayNameNever},
@@ -261,7 +263,9 @@ func TestAPublishLeavesOutAnEventSettingThatSaysNothing(t *testing.T) {
 }
 
 func TestAPublishLeavesOutEagerToolLoading(t *testing.T) {
-	body, err := eventsConfig(MCPGrant{Name: "gh", ToolLoading: ToolLoadingEager}, BuiltinGrants{}).publishJSON(nil)
+	config := eventsConfig(MCPGrant{Name: "gh", ToolLoading: ToolLoadingEager}, BuiltinGrants{})
+	config.Functions = []FunctionGrant{{Name: "f", Source: PlatformFunction{Package: "files"}, ToolLoading: ToolLoadingEager}}
+	body, err := config.publishJSON(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +391,8 @@ func TestAVersionGrantingAndSettingNothingHoldsNothingUnmanaged(t *testing.T) {
 	"sandboxes": [{"name": "build", "environment": {"type": "platform", "release": "2026"},
 		"network": {"type": "unrestricted"}, "default_policy": "allow", "tools": []}],
 	"functions": [{"name": "files", "source": {"type": "platform", "package": "files"}, "default_policy": "allow",
-		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": []}],
+		"tools": [], "timeout_secs": null, "network": {"type": "allowlist", "hosts": []}, "http_credentials": [],
+		"tool_loading": "eager"}],
 	"volume": {"data": {"type": "disabled"}},
 	"attachments": {"type": "disabled"},
 	"builtin": {"session_display_name": {"when": "never"}, "ask_user": null, "events": null, "time": null}

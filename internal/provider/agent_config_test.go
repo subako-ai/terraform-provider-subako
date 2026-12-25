@@ -81,6 +81,7 @@ resource "subako_agent" "a" {
       timeout_secs     = 120
       network          = { allowlist = { hosts = ["api.example.test"] } }
       http_credentials = ["https://api.example.test"]
+      tool_loading     = "deferred"
     },
   ]
 
@@ -171,10 +172,13 @@ func TestAFullConfigReadsBackAsWritten(t *testing.T) {
 						functions := config["functions"].([]any)
 						files, _ := json.Marshal(functions[0])
 						if want := `{"default_policy":"allow","http_credentials":[],"name":"files","network":{"type":"none"},` +
-							`"source":{"package":"files","type":"platform"},"timeout_secs":null,"tools":[]}`; string(files) != want {
+							`"source":{"package":"files","type":"platform"},"timeout_secs":null,"tool_loading":"eager","tools":[]}`; string(files) != want {
 							return fmt.Errorf("the files grant is %s, want %s", files, want)
 						}
 						words := functions[1].(map[string]any)
+						if words["tool_loading"] != "deferred" {
+							return fmt.Errorf("the words grant holds tool_loading %v", words["tool_loading"])
+						}
 						source := words["source"].(map[string]any)
 						if source["type"] != "workspace" || source["function_id"] != s.RootModule().Resources["subako_function.f"].Primary.ID {
 							return fmt.Errorf("the words grant names source %v", source)

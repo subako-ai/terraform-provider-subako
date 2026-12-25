@@ -342,12 +342,15 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	}
 	builtin := map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil}
 	mcp := map[string]any{"name": required, "url": required, "default_policy": required, "tools": []any{}}
+	functions := map[string]any{"name": required, "source": required, "default_policy": required, "tools": []any{},
+		"timeout_secs": nil, "network": map[string]any{"type": "none"}, "http_credentials": []any{}}
 	if !withoutEvents {
 		fields["builtin"].(map[string]any)["events"] = nil
 		fields["builtin"].(map[string]any)["time"] = nil
 		builtin["events"], builtin["time"] = nil, nil
 		mcp["default_event_policy"], mcp["default_max_events"], mcp["events"] = "deny", nil, []any{}
 		mcp["tool_loading"] = "eager"
+		functions["tool_loading"] = "eager"
 	}
 	for name, def := range later {
 		fields[name] = def
@@ -379,8 +382,7 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 		"skills": {"name": required, "skill_id": required, "version": required},
 		"sandboxes": {"name": required, "environment": required, "network": map[string]any{"type": "unrestricted"},
 			"default_policy": required, "tools": []any{}},
-		"functions": {"name": required, "source": required, "default_policy": required, "tools": []any{},
-			"timeout_secs": nil, "network": map[string]any{"type": "none"}, "http_credentials": []any{}},
+		"functions": functions,
 	}
 	for key, fields := range grants {
 		list, ok := config[key].([]any)
