@@ -1032,9 +1032,13 @@ func TestInvalidConfigsFailValidation(t *testing.T) {
   builtin = { time = { events = [{ name = "cron", policy = "deny", max_events = { unlimited = {} } }] } }`),
 			`max_events cannot be set where policy is "deny"`},
 		"a stash threshold of no bytes": {agentHCL(anthropicModelHCL + `
-  stash = { threshold_bytes = 0 }`), `threshold_bytes`},
-		"a stash without a threshold": {agentHCL(anthropicModelHCL + `
-  stash = {}`), `threshold_bytes`},
+  stash = { enabled = { threshold_bytes = 0 } }`), `threshold_bytes`},
+		"a stash enabled without a threshold": {agentHCL(anthropicModelHCL + `
+  stash = { enabled = {} }`), `threshold_bytes`},
+		"a stash both enabled and disabled": {agentHCL(anthropicModelHCL + `
+  stash = { disabled = {}, enabled = { threshold_bytes = 49152 } }`), `Invalid Attribute Combination`},
+		"a stash neither enabled nor disabled": {agentHCL(anthropicModelHCL + `
+  stash = {}`), `Missing Attribute Configuration`},
 		"a bad grant name": {agentHCL(anthropicModelHCL + `
   mcp_servers = [{ name = "Bad Name", url = "https://x", default_policy = "allow" }]`),
 			`lowercase alphanumeric`},

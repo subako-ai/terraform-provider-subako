@@ -427,6 +427,11 @@ func TestTheStashReadsBackAsWritten(t *testing.T) {
 	api, server := newFakeAPI(t)
 	head := providerBlock(server.URL, api.workspaceID)
 	stash := tfjsonpath.New("stash")
+	emptyPlan := resource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()}}
+	disabled := statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.ObjectExact(map[string]knownvalue.Check{
+		"disabled": knownvalue.MapExact(map[string]knownvalue.Check{}),
+		"enabled":  knownvalue.Null(),
+	}))
 
 	resource.UnitTest(t, resource.TestCase{
 		TerraformVersionChecks:   versionChecks,
@@ -439,19 +444,30 @@ func TestTheStashReadsBackAsWritten(t *testing.T) {
 					checkVersionCount(api, 1),
 					checkLatestConfig(api, "stash", map[string]any{"type": "disabled"}),
 				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.Null()),
-				},
+				ConfigStateChecks: []statecheck.StateCheck{disabled},
 			},
 			{
-				Config: head + minimalAgentHCL("be brief", `  stash = { threshold_bytes = 49152 }`),
+				Config:           head + minimalAgentHCL("be brief", `  stash = { disabled = {} }`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 1),
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", `  stash = { enabled = { threshold_bytes = 49152 } }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 2),
 					checkLatestConfig(api, "stash", map[string]any{"type": "enabled", "threshold_bytes": 49152}),
 				),
 				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue("subako_agent.a", stash.AtMapKey("threshold_bytes"), knownvalue.Int64Exact(49152)),
+					statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.ObjectExact(map[string]knownvalue.Check{
+						"disabled": knownvalue.Null(),
+						"enabled":  knownvalue.ObjectExact(map[string]knownvalue.Check{"threshold_bytes": knownvalue.Int64Exact(49152)}),
+					})),
 				},
+			},
+			{
+				Config:           head + minimalAgentHCL("be brief", `  stash = { enabled = { threshold_bytes = 49152 } }`),
+				ConfigPlanChecks: emptyPlan,
+				Check:            checkVersionCount(api, 2),
 			},
 			{
 				ResourceName:      "subako_agent.a",
@@ -459,21 +475,31 @@ func TestTheStashReadsBackAsWritten(t *testing.T) {
 				ImportStateVerify: true,
 			},
 			{
-				Config: head + minimalAgentHCL("be brief", `  stash = { threshold_bytes = 1024 }`),
+				Config: head + minimalAgentHCL("be brief", `  stash = { enabled = { threshold_bytes = 1024 } }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 3),
 					checkLatestConfig(api, "stash", map[string]any{"type": "enabled", "threshold_bytes": 1024}),
 				),
 			},
 			{
-				Config: head + minimalAgentHCL("be brief", ""),
+				Config: head + minimalAgentHCL("be brief", `  stash = { disabled = {} }`),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkVersionCount(api, 4),
 					checkLatestConfig(api, "stash", map[string]any{"type": "disabled"}),
 				),
-				ConfigStateChecks: []statecheck.StateCheck{
-					statecheck.ExpectKnownValue("subako_agent.a", stash, knownvalue.Null()),
-				},
+				ConfigStateChecks: []statecheck.StateCheck{disabled},
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", `  stash = { enabled = { threshold_bytes = 1024 } }`),
+				Check:  checkVersionCount(api, 5),
+			},
+			{
+				Config: head + minimalAgentHCL("be brief", ""),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkVersionCount(api, 6),
+					checkLatestConfig(api, "stash", map[string]any{"type": "disabled"}),
+				),
+				ConfigStateChecks: []statecheck.StateCheck{disabled},
 			},
 		},
 	})

@@ -145,6 +145,11 @@ type volumeModel struct {
 }
 
 type stashModel struct {
+	Disabled *emptyObject       `tfsdk:"disabled"`
+	Enabled  *enabledStashModel `tfsdk:"enabled"`
+}
+
+type enabledStashModel struct {
 	ThresholdBytes types.Int64 `tfsdk:"threshold_bytes"`
 }
 
@@ -226,7 +231,12 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 		Builtin:         builtin.wire(&diags),
 	}
 	if stash != nil {
-		config.Stash = &client.Stash{ThresholdBytes: stash.ThresholdBytes.ValueInt64()}
+		switch {
+		case stash.Enabled != nil:
+			config.Stash = &client.Stash{ThresholdBytes: stash.Enabled.ThresholdBytes.ValueInt64()}
+		case stash.Disabled == nil:
+			ambiguous(&diags, "stash")
+		}
 	}
 	for _, server := range servers {
 		config.MCP = append(config.MCP, client.MCPGrant{
@@ -630,11 +640,12 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 	m.Volume, d = types.ObjectValueFrom(ctx, volumeType.AttrTypes, volumeModel{Data: types.StringValue(config.Volume.Data)})
 	diags.Append(d...)
 	m.Attachments = types.StringValue(string(config.Attachments))
-	m.Stash = types.ObjectNull(stashType.AttrTypes)
+	stash := stashModel{Disabled: &emptyObject{}}
 	if config.Stash != nil {
-		m.Stash, d = types.ObjectValueFrom(ctx, stashType.AttrTypes, stashModel{ThresholdBytes: types.Int64Value(config.Stash.ThresholdBytes)})
-		diags.Append(d...)
+		stash = stashModel{Enabled: &enabledStashModel{ThresholdBytes: types.Int64Value(config.Stash.ThresholdBytes)}}
 	}
+	m.Stash, d = types.ObjectValueFrom(ctx, stashType.AttrTypes, stash)
+	diags.Append(d...)
 	m.Builtin, d = types.ObjectValueFrom(ctx, builtinType.AttrTypes, builtinOf(config.Builtin))
 	diags.Append(d...)
 	return diags

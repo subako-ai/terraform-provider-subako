@@ -205,14 +205,16 @@ builtin = {
 }
 ```
 
-`stash` keeps large tool results out of the conversation: a result of any
-tool larger than `threshold_bytes` bytes is stashed, and the agent is told so,
-shown its beginning, and reads it through `builtin:stash` (`read`, and
-`copy_to_volume` where the agent has functions). A read of the stash itself is
-never stashed. Left out, no result is stashed, whatever its size:
+`stash` keeps large tool results out of the conversation, as exactly one of
+`disabled` and `enabled`. Under `enabled`, a result of any tool larger than
+`threshold_bytes` bytes is stashed, and the agent is told so, shown its
+beginning, and reads it through `builtin:stash` (`read`, and `copy_to_volume`
+where the agent has functions). A read of the stash itself is never stashed.
+Left out, `stash` is `{ disabled = {} }`: no result is stashed, whatever its
+size.
 
 ```hcl
-stash = { threshold_bytes = 49152 }
+stash = { enabled = { threshold_bytes = 49152 } }
 ```
 
 Terraform drops an attribute a nested object does not have rather than
