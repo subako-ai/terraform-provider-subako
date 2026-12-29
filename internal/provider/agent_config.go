@@ -148,6 +148,15 @@ type volumeModel struct {
 	Data types.String `tfsdk:"data"`
 }
 
+type stashModel struct {
+	Disabled *emptyObject       `tfsdk:"disabled"`
+	Enabled  *enabledStashModel `tfsdk:"enabled"`
+}
+
+type enabledStashModel struct {
+	ThresholdBytes types.Int64 `tfsdk:"threshold_bytes"`
+}
+
 type builtinModel struct {
 	SessionDisplayName types.String  `tfsdk:"session_display_name"`
 	AskUser            *askUserModel `tfsdk:"ask_user"`
@@ -189,7 +198,7 @@ func ambiguous(diags *diag.Diagnostics, at string) {
 func (m agentModel) configValues() []attr.Value {
 	return []attr.Value{
 		m.ModelProviderID, m.SystemPrompt, m.Model, m.MCPServers, m.Skills,
-		m.Sandboxes, m.Functions, m.Volume, m.Attachments, m.Builtin,
+		m.Sandboxes, m.Functions, m.Volume, m.Attachments, m.Stash, m.Builtin,
 	}
 }
 
@@ -209,6 +218,8 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 	diags.Append(m.Functions.ElementsAs(ctx, &functions, false)...)
 	var volume volumeModel
 	diags.Append(m.Volume.As(ctx, &volume, basetypes.ObjectAsOptions{})...)
+	var stash *stashModel
+	diags.Append(m.Stash.As(ctx, &stash, basetypes.ObjectAsOptions{})...)
 	var builtin builtinModel
 	diags.Append(m.Builtin.As(ctx, &builtin, basetypes.ObjectAsOptions{})...)
 	if diags.HasError() {
@@ -222,6 +233,14 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 		Volume:          client.VolumeConfig{Data: volume.Data.ValueString()},
 		Attachments:     client.Attachments(m.Attachments.ValueString()),
 		Builtin:         builtin.wire(&diags),
+	}
+	if stash != nil {
+		switch {
+		case stash.Enabled != nil:
+			config.Stash = &client.Stash{ThresholdBytes: stash.Enabled.ThresholdBytes.ValueInt64()}
+		case stash.Disabled == nil:
+			ambiguous(&diags, "stash")
+		}
 	}
 	for _, server := range servers {
 		config.MCP = append(config.MCP, client.MCPGrant{
@@ -633,6 +652,12 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 	m.Volume, d = types.ObjectValueFrom(ctx, volumeType.AttrTypes, volumeModel{Data: types.StringValue(config.Volume.Data)})
 	diags.Append(d...)
 	m.Attachments = types.StringValue(string(config.Attachments))
+	stash := stashModel{Disabled: &emptyObject{}}
+	if config.Stash != nil {
+		stash = stashModel{Enabled: &enabledStashModel{ThresholdBytes: types.Int64Value(config.Stash.ThresholdBytes)}}
+	}
+	m.Stash, d = types.ObjectValueFrom(ctx, stashType.AttrTypes, stash)
+	diags.Append(d...)
 	m.Builtin, d = types.ObjectValueFrom(ctx, builtinType.AttrTypes, builtinOf(config.Builtin))
 	diags.Append(d...)
 	return diags
@@ -649,6 +674,7 @@ func clearAgentConfig(m *agentModel) {
 	m.Functions = types.ListNull(functionGrantType)
 	m.Volume = types.ObjectNull(volumeType.AttrTypes)
 	m.Attachments = types.StringNull()
+	m.Stash = types.ObjectNull(stashType.AttrTypes)
 	m.Builtin = types.ObjectNull(builtinType.AttrTypes)
 }
 

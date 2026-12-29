@@ -82,6 +82,13 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		DefaultEventPolicy: "allow", DefaultMaxEvents: client.AtMostEvents{Count: 1},
 	}})
 
+	stashing := anAgent(ctx, t)
+	stashing.Stash = enabledStash(49152)
+	stashingMore := anAgent(ctx, t)
+	stashingMore.Stash = enabledStash(1024)
+	stashless := anAgent(ctx, t)
+	stashless.Stash = types.ObjectNull(stashType.AttrTypes)
+
 	// A state that holds no event setting for the server, each attribute null.
 	policyless := anAgent(ctx, t)
 	policyless.MCPServers = types.ListValueMust(mcpServerType, []attr.Value{
@@ -143,6 +150,10 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"openai taking tools later":      {gptTaking, gpt, true},
 		"the clock granted":              {clocked, state, true},
 		"timers allowed on the clock":    {timing, clocked, true},
+		"results stashed":                {stashing, state, true},
+		"another stash threshold":        {stashingMore, stashing, true},
+		"results no longer stashed":      {state, stashing, true},
+		"no stash setting, or disabled":  {state, stashless, false},
 		"no event policy, or deny":       {reaching, policyless, false},
 		"an agent holding no version":    {state, versionless, true},
 	} {
@@ -158,6 +169,15 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	}
 }
 
+func enabledStash(thresholdBytes int64) types.Object {
+	enabled := stashType.AttrTypes[client.StashEnabled].(types.ObjectType)
+	return types.ObjectValueMust(stashType.AttrTypes, map[string]attr.Value{
+		client.StashDisabled: types.ObjectNull(emptyObjectType.AttrTypes),
+		client.StashEnabled: types.ObjectValueMust(enabled.AttrTypes,
+			map[string]attr.Value{"threshold_bytes": types.Int64Value(thresholdBytes)}),
+	})
+}
+
 // The defaults and the read-back build values of the types written out in
 // agent_schema.go, so those must be the types the schema gives.
 func TestTheWrittenOutTypesAreTheSchemas(t *testing.T) {
@@ -168,6 +188,7 @@ func TestTheWrittenOutTypesAreTheSchemas(t *testing.T) {
 		"sandboxes":   types.ListType{ElemType: sandboxGrantType},
 		"functions":   types.ListType{ElemType: functionGrantType},
 		"volume":      volumeType,
+		"stash":       stashType,
 		"builtin":     builtinType,
 	} {
 		if got := schema.Attributes[name].GetType(); !got.Equal(want) {
@@ -331,5 +352,8 @@ func TestAStateHoldingNoEventAttributeOrToolLoadingDecodes(t *testing.T) {
 	}
 	if config.Builtin.Time != nil {
 		t.Fatal("builtin.time read as granted")
+	}
+	if config.Stash != nil {
+		t.Fatal("stash read as enabled")
 	}
 }

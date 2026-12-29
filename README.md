@@ -99,7 +99,7 @@ configuration cannot spend credit.
 
 | Resource | Manages |
 | --- | --- |
-| `subako_agent` | An agent: its model, system prompt, MCP servers, skills, sandboxes, functions, volume, attachments, built-in servers, and allowed origins |
+| `subako_agent` | An agent: its model, system prompt, MCP servers, skills, sandboxes, functions, volume, attachments, result stash, built-in servers, and allowed origins |
 | `subako_skill` | A skill, published from a directory of files |
 | `subako_function` | A function package, published from a built bundle directory |
 | `subako_model_provider` | A model upstream, reached with your own API key or as the workspace through workload identity federation |
@@ -227,6 +227,18 @@ to one group, described by the package's own description.
 
 A model's `mid_conversation_tools`, `unsupported` by default, says whether it
 takes tools and system messages added in the middle of a conversation.
+
+`stash` keeps large tool results out of the conversation, as exactly one of
+`disabled` and `enabled`. Under `enabled`, a result of any tool larger than
+`threshold_bytes` bytes is stashed, and the agent is told so, shown its
+beginning, and reads it through `builtin:stash` (`read`, and `copy_to_volume`
+where the agent has functions). A read of the stash itself, or a search for
+tools, is never stashed. Left out, `stash` is `{ disabled = {} }`: no result is
+stashed, whatever its size.
+
+```hcl
+stash = { enabled = { threshold_bytes = 49152 } }
+```
 
 Terraform drops an attribute a nested object does not have rather than
 refusing it, so a misspelled optional setting is ignored: check the plan for

@@ -534,6 +534,41 @@ func functionsAttribute() schema.ListNestedAttribute {
 
 var volumeType = types.ObjectType{AttrTypes: map[string]attr.Type{"data": types.StringType}}
 
+var stashType = types.ObjectType{AttrTypes: map[string]attr.Type{
+	client.StashDisabled: emptyObjectType,
+	client.StashEnabled:  types.ObjectType{AttrTypes: map[string]attr.Type{"threshold_bytes": types.Int64Type}},
+}}
+
+// noStash is the stash left out: no result is stashed.
+var noStash = types.ObjectValueMust(stashType.AttrTypes, map[string]attr.Value{
+	client.StashDisabled: types.ObjectValueMust(emptyObjectType.AttrTypes, map[string]attr.Value{}),
+	client.StashEnabled:  types.ObjectNull(stashType.AttrTypes[client.StashEnabled].(types.ObjectType).AttrTypes),
+})
+
+func stashAttribute() schema.SingleNestedAttribute {
+	return schema.SingleNestedAttribute{
+		Optional: true,
+		Computed: true,
+		Description: "Keeps large tool results out of the conversation, as exactly one of `disabled` and " +
+			"`enabled`. Left unset, `disabled`.",
+		Default:    objectdefault.StaticValue(noStash),
+		Validators: []validator.Object{exactlyOneVariant()},
+		Attributes: map[string]schema.Attribute{
+			client.StashDisabled: emptyVariant("No result is stashed, whatever its size."),
+			client.StashEnabled: variant("A result of any tool larger than `threshold_bytes` bytes is stashed: "+
+				"the agent is told so, shown its beginning, and reads it through `builtin:stash` (`read`, and "+
+				"`copy_to_volume` where the agent has functions). A read of the stash itself is never stashed.",
+				map[string]schema.Attribute{
+					"threshold_bytes": schema.Int64Attribute{
+						Required:    true,
+						Description: "The size in bytes a tool result must exceed to be stashed.",
+						Validators:  []validator.Int64{int64validator.AtLeast(1)},
+					},
+				}),
+		},
+	}
+}
+
 func volumeAttribute() schema.SingleNestedAttribute {
 	return schema.SingleNestedAttribute{
 		Optional:    true,
@@ -721,6 +756,7 @@ func agentSchema() schema.Schema {
 				Default:     stringdefault.StaticString(string(client.AttachmentsDisabled)),
 				Validators:  oneOf(client.AttachmentsSettings),
 			},
+			"stash":   stashAttribute(),
 			"builtin": builtinAttribute(),
 			"allowed_origins": schema.SetAttribute{
 				Optional:    true,
