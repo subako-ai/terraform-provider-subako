@@ -337,6 +337,7 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 		"sandboxes": []any{}, "functions": []any{},
 		"volume":      map[string]any{"data": map[string]any{"type": "disabled"}},
 		"attachments": map[string]any{"type": "disabled"},
+		"stash":       map[string]any{"type": "disabled"},
 		"builtin":     map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil},
 	}
 	builtin := map[string]any{"session_display_name": map[string]any{"when": "never"}, "ask_user": nil}
@@ -399,6 +400,19 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	}
 	if err := fill(config["builtin"].(map[string]any), "builtin", builtin); err != nil {
 		return nil, err
+	}
+	stash, _ := config["stash"].(map[string]any)
+	switch stash["type"] {
+	case "disabled":
+		if err := fill(stash, "stash", map[string]any{"type": required}); err != nil {
+			return nil, err
+		}
+	case "enabled":
+		if err := fill(stash, "stash", map[string]any{"type": required, "threshold_bytes": required}); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, fmt.Errorf("stash: unknown type %v", stash["type"])
 	}
 	if clock, ok := config["builtin"].(map[string]any)["time"].(map[string]any); ok {
 		if err := fill(clock, "builtin.time", map[string]any{
