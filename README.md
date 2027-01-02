@@ -225,9 +225,6 @@ mcp_servers = [{
 An entry of `functions` takes the same `tool_loading`. A package's tools belong
 to one group, described by the package's own description.
 
-A model's `mid_conversation_tools`, `unsupported` by default, says whether it
-takes tools and system messages added in the middle of a conversation.
-
 `stash` keeps large tool results out of the conversation, as exactly one of
 `disabled` and `enabled`. Under `enabled`, a result of any tool larger than
 `threshold_bytes` bytes is stashed, and the agent is told so, shown its

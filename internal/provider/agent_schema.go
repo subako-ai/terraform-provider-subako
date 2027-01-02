@@ -191,17 +191,6 @@ func modelAttribute() schema.SingleNestedAttribute {
 			Validators:  oneOf(client.ImageInputs),
 		}
 	}
-	midConversationTools := func() schema.StringAttribute {
-		return schema.StringAttribute{
-			Optional: true,
-			Computed: true,
-			Description: "Whether the model takes tools and system messages added in the middle of a conversation: `supported` or `unsupported`. " +
-				"Where it does, tools a session gains are sent at the end of the conversation, which keeps the prompt cache; " +
-				"a model that does not may refuse the request. Defaults to `unsupported`.",
-			Default:    stringdefault.StaticString(client.MidConversationToolsUnsupported),
-			Validators: oneOf(client.MidConversationTools),
-		}
-	}
 	return schema.SingleNestedAttribute{
 		Required: true,
 		Description: "The model the agent runs, as exactly one of `anthropic` and " +
@@ -223,8 +212,7 @@ func modelAttribute() schema.SingleNestedAttribute {
 					Description: "The most the model reads at once.",
 					Validators:  tokenCountValidators(),
 				},
-				"image_input":            imageInput(),
-				"mid_conversation_tools": midConversationTools(),
+				"image_input": imageInput(),
 				"thinking": schema.SingleNestedAttribute{
 					Optional: true,
 					Description: "How the model thinks before it answers, as exactly one of `adaptive`, " +
@@ -258,8 +246,7 @@ func modelAttribute() schema.SingleNestedAttribute {
 					Required:   true,
 					Validators: tokenCountValidators(),
 				},
-				"image_input":            imageInput(),
-				"mid_conversation_tools": midConversationTools(),
+				"image_input": imageInput(),
 				"reasoning_effort": schema.StringAttribute{
 					Optional:    true,
 					Description: "Left unset, the model's own default.",

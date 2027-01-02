@@ -61,8 +61,8 @@ type fakeAPI struct {
 	// provider meets once the API has grown.
 	laterConfigFields map[string]any
 	// withoutEventSettings makes the server one whose agent config names no
-	// event setting, no clock, no tool loading and no mid-conversation tools:
-	// it refuses a publish naming one and answers none.
+	// event setting, no clock and no tool loading: it refuses a publish naming
+	// one and answers none.
 	withoutEventSettings bool
 }
 
@@ -325,8 +325,7 @@ func (a *fakeAPI) putSecurity(r *http.Request, args []string) (int, any) {
 // publishedConfig reads a publish body as the server does: a field the
 // config does not name is refused, and the version answers every field, one
 // left out at the default the server reads it as. A server withoutEvents
-// names no event setting, no clock, no tool loading, and no mid-conversation
-// tools.
+// names no event setting, no clock, and no tool loading.
 func publishedConfig(body map[string]any, later map[string]any, withoutEvents bool) (map[string]any, error) {
 	config := map[string]any{}
 	for k, v := range body {
@@ -367,9 +366,6 @@ func publishedConfig(body map[string]any, later map[string]any, withoutEvents bo
 	modelFields := map[string]any{
 		"format": required, "model": required, "max_tokens": required, "context_window": required,
 		"image_input": "supported",
-	}
-	if !withoutEvents {
-		modelFields["mid_conversation_tools"] = "unsupported"
 	}
 	switch model["format"] {
 	case client.FormatAnthropic:
