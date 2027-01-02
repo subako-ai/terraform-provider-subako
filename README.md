@@ -205,13 +205,33 @@ builtin = {
 }
 ```
 
+The `tool_loading` of an MCP server says when its tools are declared to the
+model. `eager`, the default, declares every one from the start; with `deferred`
+the model sees the groups they belong to, each with a line of description, and
+declares the tools it needs by searching. A tool names its group in its
+definition, as `_meta["ai.subako/tool_group"] = { name, description }`, and
+belongs to its server's own group without one. A tool whose definition carries
+`_meta["ai.subako/always_load"] = true` is declared from the start either way:
+
+```hcl
+mcp_servers = [{
+  name           = "github"
+  url            = "https://api.githubcopilot.com/mcp/"
+  default_policy = "allow"
+  tool_loading   = "deferred"
+}]
+```
+
+An entry of `functions` takes the same `tool_loading`. A package's tools belong
+to one group, described by the package's own description.
+
 `stash` keeps large tool results out of the conversation, as exactly one of
 `disabled` and `enabled`. Under `enabled`, a result of any tool larger than
 `threshold_bytes` bytes is stashed, and the agent is told so, shown its
 beginning, and reads it through `builtin:stash` (`read`, and `copy_to_volume`
-where the agent has functions). A read of the stash itself is never stashed.
-Left out, `stash` is `{ disabled = {} }`: no result is stashed, whatever its
-size.
+where the agent has functions). A read of the stash itself, or a search for
+tools, is never stashed. Left out, `stash` is `{ disabled = {} }`: no result is
+stashed, whatever its size.
 
 ```hcl
 stash = { enabled = { threshold_bytes = 49152 } }

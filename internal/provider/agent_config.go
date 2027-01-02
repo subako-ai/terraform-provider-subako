@@ -82,6 +82,7 @@ type mcpServerModel struct {
 	DefaultEventPolicy types.String     `tfsdk:"default_event_policy"`
 	DefaultMaxEvents   *eventLimitModel `tfsdk:"default_max_events"`
 	Events             []eventRuleModel `tfsdk:"events"`
+	ToolLoading        types.String     `tfsdk:"tool_loading"`
 }
 
 type skillGrantModel struct {
@@ -114,6 +115,7 @@ type functionGrantModel struct {
 	TimeoutSecs     types.Int64          `tfsdk:"timeout_secs"`
 	Network         functionNetworkModel `tfsdk:"network"`
 	HTTPCredentials []types.String       `tfsdk:"http_credentials"`
+	ToolLoading     types.String         `tfsdk:"tool_loading"`
 }
 
 type functionSourceModel struct {
@@ -247,6 +249,7 @@ func agentConfig(ctx context.Context, m agentModel) (client.AgentConfig, diag.Di
 			DefaultEventPolicy: server.DefaultEventPolicy.ValueString(),
 			DefaultMaxEvents:   server.DefaultMaxEvents.wire(&diags),
 			Events:             eventRules(server.Events, &diags),
+			ToolLoading:        server.ToolLoading.ValueString(),
 		})
 	}
 	for _, skill := range skills {
@@ -391,6 +394,7 @@ func (f functionGrantModel) wire(diags *diag.Diagnostics) client.FunctionGrant {
 		Tools:           toolRules(f.Tools),
 		TimeoutSecs:     int64Pointer(f.TimeoutSecs),
 		HTTPCredentials: stringValues(f.HTTPCredentials),
+		ToolLoading:     f.ToolLoading.ValueString(),
 	}
 	switch source := f.Source; {
 	case source.Platform != nil:
@@ -521,6 +525,7 @@ func functionGrantOf(grant client.FunctionGrant) functionGrantModel {
 		Tools:           toolRuleModels(grant.Tools),
 		TimeoutSecs:     optionalInt64(grant.TimeoutSecs),
 		HTTPCredentials: stringModels(grant.HTTPCredentials),
+		ToolLoading:     types.StringValue(grant.ToolLoading),
 	}
 	switch source := grant.Source.(type) {
 	case client.PlatformFunction:
@@ -601,6 +606,7 @@ func setAgentConfig(ctx context.Context, m *agentModel, config client.AgentConfi
 			DefaultEventPolicy: types.StringValue(grant.DefaultEventPolicy),
 			DefaultMaxEvents:   eventLimitOf(grant.DefaultMaxEvents),
 			Events:             eventRuleModels(grant.Events),
+			ToolLoading:        types.StringValue(grant.ToolLoading),
 		})
 	}
 	m.MCPServers, d = types.ListValueFrom(ctx, mcpServerType, servers)

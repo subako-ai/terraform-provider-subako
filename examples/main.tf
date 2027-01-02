@@ -92,6 +92,7 @@ resource "subako_agent" "release" {
     ]
     default_event_policy = "require_approval"
     default_max_events   = { at_most = { count = 20 } }
+    tool_loading         = "deferred"
   }]
 
   skills = [{

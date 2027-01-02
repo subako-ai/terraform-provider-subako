@@ -68,6 +68,9 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 	server := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow"}
 	reaching := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
 	subscribing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{Events: &client.EventsGrant{}})
+	deferred := server
+	deferred.ToolLoading = client.ToolLoadingDeferred
+	deferring := anAgentGranting(ctx, t, []client.MCPGrant{deferred}, client.BuiltinGrants{})
 	server.DefaultEventPolicy, server.DefaultMaxEvents = "allow", client.AtMostEvents{Count: 50}
 	server.Events = []client.EventRule{{Name: "push", Policy: "deny"}}
 	allowing := anAgentGranting(ctx, t, []client.MCPGrant{server}, client.BuiltinGrants{})
@@ -97,8 +100,23 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 			"default_event_policy": types.StringNull(),
 			"default_max_events":   types.ObjectNull(eventLimitType.AttrTypes),
 			"events":               types.ListNull(eventRuleType),
+			"tool_loading":         types.StringNull(),
 		}),
 	})
+
+	filing := func(loading string) agentModel {
+		var m agentModel
+		if diags := setAgentConfig(ctx, &m, client.AgentConfig{
+			ModelProviderID: platformProviderID,
+			Model:           client.AnthropicModel{Model: "claude"},
+			Functions: []client.FunctionGrant{{Name: "files", Source: client.PlatformFunction{Package: "files"},
+				DefaultPolicy: "allow", ToolLoading: loading}},
+		}.Canonical()); diags.HasError() {
+			t.Fatalf("building the agent: %v", diags)
+		}
+		return m
+	}
+	filed, filedLater := filing(client.ToolLoadingEager), filing(client.ToolLoadingDeferred)
 
 	// An agent whose versions were all published elsewhere, or none at all.
 	var versionless agentModel
@@ -115,6 +133,8 @@ func TestWhatCountsAsAConfigChange(t *testing.T) {
 		"event subscriptions granted":    {subscribing, reaching, true},
 		"a server's events allowed":      {allowing, reaching, true},
 		"another default limit":          {unlimiting, allowing, true},
+		"a server's tools deferred":      {deferring, reaching, true},
+		"a function's tools deferred":    {filedLater, filed, true},
 		"the clock granted":              {clocked, state, true},
 		"timers allowed on the clock":    {timing, clocked, true},
 		"results stashed":                {stashing, state, true},
@@ -190,6 +210,9 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 	if budget := thinking["enabled"].(map[string]any)["budget_tokens"]; budget != 4.0 {
 		t.Fatalf("thinking = %v", thinking)
 	}
+	if loading := state["mcp_servers"].([]any)[0].(map[string]any)["tool_loading"]; loading != "eager" {
+		t.Fatalf("mcp_servers[0].tool_loading = %v", loading)
+	}
 
 	versionless := `{
 		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": null, "system_prompt": null,
@@ -204,9 +227,10 @@ func TestAVersion0StateUpgrades(t *testing.T) {
 	}
 }
 
-// A state holding no event attribute decodes under the schema, each one read
-// as null, so it needs no upgrade: the read that follows fills them in.
-func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
+// A state holding no event attribute and no tool loading decodes under the
+// schema, each one read as null, so it needs no upgrade: the read that follows
+// fills them in.
+func TestAStateHoldingNoEventAttributeOrToolLoadingDecodes(t *testing.T) {
 	state := `{
 		"id": "a", "workspace_id": "w", "name": "support", "model_provider_id": "mp", "system_prompt": null,
 		"model": {
@@ -215,7 +239,11 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 			"openai_responses": null
 		},
 		"mcp_servers": [{"name": "gh", "url": "https://mcp", "default_policy": "allow", "tools": []}],
-		"skills": [], "sandboxes": [], "functions": [], "volume": {"data": "disabled"}, "attachments": "disabled",
+		"skills": [], "sandboxes": [],
+		"functions": [{"name": "files", "source": {"platform": {"package": "files"}, "workspace": null},
+			"default_policy": "allow", "tools": [], "timeout_secs": null,
+			"network": {"none": {}, "unrestricted": null, "allowlist": null}, "http_credentials": []}],
+		"volume": {"data": "disabled"}, "attachments": "disabled",
 		"builtin": {"session_display_name": "never", "ask_user": null},
 		"allowed_origins": ["*"], "version": 1, "version_id": "v"
 	}`
@@ -233,9 +261,13 @@ func TestAStateHoldingNoEventAttributeDecodes(t *testing.T) {
 	if diags.HasError() {
 		t.Fatalf("reading the config: %v", diags)
 	}
-	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny}
+	want := client.MCPGrant{Name: "gh", URL: "https://mcp", DefaultPolicy: "allow", DefaultEventPolicy: client.PolicyDeny,
+		ToolLoading: client.ToolLoadingEager}
 	if !reflect.DeepEqual(config.MCP[0], want) {
 		t.Fatalf("mcp_servers[0] read as %+v, want %+v", config.MCP[0], want)
+	}
+	if loading := config.Functions[0].ToolLoading; loading != client.ToolLoadingEager {
+		t.Fatalf("functions[0].tool_loading read as %q", loading)
 	}
 	if config.Builtin.Events != nil {
 		t.Fatal("builtin.events read as granted")

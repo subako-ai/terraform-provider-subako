@@ -44,10 +44,11 @@ type configBody struct {
 }
 
 // publishBody is `PublishAgentVersionBody`: the config with the model
-// provider beside it. It is configBody but for the event settings, which a
-// publish leaves out where they say nothing: the server refuses a field it
-// does not name, and one that names no event setting reads a body without
-// them exactly as one that names them reads their defaults.
+// provider beside it. It is configBody but for the event settings and the tool
+// loading of a grant, which a publish leaves out where they say nothing: the
+// server refuses a field it does not name, and one that names none of them
+// reads a body without them exactly as one that names them reads their
+// defaults.
 type publishBody struct {
 	ModelProviderID string              `json:"model_provider_id"`
 	SystemPrompt    *string             `json:"system_prompt"`
@@ -55,7 +56,7 @@ type publishBody struct {
 	MCP             []publishedMCPGrant `json:"mcp"`
 	Skills          []SkillGrant        `json:"skills"`
 	Sandboxes       []SandboxGrant      `json:"sandboxes"`
-	Functions       []FunctionGrant     `json:"functions"`
+	Functions       []functionGrantJSON `json:"functions"`
 	Volume          VolumeConfig        `json:"volume"`
 	Attachments     Attachments         `json:"attachments"`
 	Stash           stashBody           `json:"stash"`
@@ -90,7 +91,8 @@ func (c AgentConfig) publishJSON(carried map[string]json.RawMessage) ([]byte, er
 }
 
 // publishBody is the config as a publish sends it: every field of
-// versionBody, each event setting only where it says something.
+// versionBody, each event setting and tool loading only where it says
+// something.
 func (c AgentConfig) publishBody() (publishBody, error) {
 	full, err := c.versionBody()
 	if err != nil {
@@ -102,6 +104,12 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 			return publishBody{}, err
 		}
 	}
+	functions := make([]functionGrantJSON, len(full.Functions))
+	for i, grant := range full.Functions {
+		if functions[i], err = grant.published(); err != nil {
+			return publishBody{}, err
+		}
+	}
 	return publishBody{
 		ModelProviderID: c.ModelProviderID,
 		SystemPrompt:    full.SystemPrompt,
@@ -109,7 +117,7 @@ func (c AgentConfig) publishBody() (publishBody, error) {
 		MCP:             mcp,
 		Skills:          full.Skills,
 		Sandboxes:       full.Sandboxes,
-		Functions:       full.Functions,
+		Functions:       functions,
 		Volume:          full.Volume,
 		Attachments:     full.Attachments,
 		Stash:           full.Stash,
@@ -291,6 +299,9 @@ func (c AgentConfig) Canonical() AgentConfig {
 			grant.DefaultEventPolicy = PolicyDeny
 		}
 		grant.Events = nilIfEmpty(grant.Events)
+		if grant.ToolLoading == "" {
+			grant.ToolLoading = ToolLoadingEager
+		}
 		out.MCP = append(out.MCP, grant)
 	}
 	out.Skills = nilIfEmpty(slices.Clone(c.Skills))
@@ -308,6 +319,9 @@ func (c AgentConfig) Canonical() AgentConfig {
 		grant.HTTPCredentials = nilIfEmpty(grant.HTTPCredentials)
 		if grant.Network == nil {
 			grant.Network = NoNetwork{}
+		}
+		if grant.ToolLoading == "" {
+			grant.ToolLoading = ToolLoadingEager
 		}
 		out.Functions = append(out.Functions, grant)
 	}
@@ -658,6 +672,13 @@ const PolicyDeny = "deny"
 // Policy actions, as `PolicyActionBody` spells them.
 var PolicyActions = []string{"allow", "require_approval", PolicyDeny}
 
+const (
+	ToolLoadingEager    = "eager"
+	ToolLoadingDeferred = "deferred"
+)
+
+var ToolLoadings = []string{ToolLoadingEager, ToolLoadingDeferred}
+
 // MCPGrant is `McpGrantBody`. DefaultEventPolicy covers every event Events
 // does not name; left empty it is `deny`, which with no rules is what the
 // server reads a grant naming neither as. DefaultMaxEvents is the limit of
@@ -670,6 +691,7 @@ type MCPGrant struct {
 	DefaultEventPolicy string
 	DefaultMaxEvents   EventLimit
 	Events             []EventRule
+	ToolLoading        string
 }
 
 type mcpGrantJSON struct {
@@ -680,6 +702,7 @@ type mcpGrantJSON struct {
 	DefaultEventPolicy string          `json:"default_event_policy"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events"`
 	Events             []EventRule     `json:"events"`
+	ToolLoading        string          `json:"tool_loading"`
 }
 
 // MarshalJSON writes the grant in full, as a version answers it: no tool and
@@ -710,17 +733,21 @@ func (g MCPGrant) body() (mcpGrantJSON, error) {
 		DefaultEventPolicy: g.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             g.Events,
+		ToolLoading:        g.ToolLoading,
 	}, nil
 }
 
 func (g *MCPGrant) UnmarshalJSON(data []byte) error {
-	var raw mcpGrantJSON
+	raw := mcpGrantJSON{ToolLoading: ToolLoadingEager}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	limit, err := decodeOptionalLimit(raw.DefaultMaxEvents)
 	if err != nil {
 		return fmt.Errorf("default_max_events: %w", err)
+	}
+	if err := oneOf("tool loading", raw.ToolLoading, ToolLoadings...); err != nil {
+		return fmt.Errorf("mcp grant %q: %w", raw.Name, err)
 	}
 	*g = MCPGrant{
 		Name:               raw.Name,
@@ -730,12 +757,14 @@ func (g *MCPGrant) UnmarshalJSON(data []byte) error {
 		DefaultEventPolicy: raw.DefaultEventPolicy,
 		DefaultMaxEvents:   limit,
 		Events:             raw.Events,
+		ToolLoading:        raw.ToolLoading,
 	}
 	return nil
 }
 
 // publishedMCPGrant is an MCPGrant as a publish sends it: without a default
-// event policy of `deny`, its absent limit, or an empty list of event rules.
+// event policy of `deny`, its absent limit, an empty list of event rules, or
+// a tool loading of `eager`.
 type publishedMCPGrant struct {
 	Name               string          `json:"name"`
 	URL                string          `json:"url"`
@@ -744,6 +773,7 @@ type publishedMCPGrant struct {
 	DefaultEventPolicy string          `json:"default_event_policy,omitempty"`
 	DefaultMaxEvents   json.RawMessage `json:"default_max_events,omitempty"`
 	Events             []EventRule     `json:"events,omitempty"`
+	ToolLoading        string          `json:"tool_loading,omitempty"`
 }
 
 func (g MCPGrant) published() (publishedMCPGrant, error) {
@@ -757,6 +787,9 @@ func (g MCPGrant) published() (publishedMCPGrant, error) {
 	}
 	if g.DefaultMaxEvents == nil {
 		written.DefaultMaxEvents = nil
+	}
+	if written.ToolLoading == ToolLoadingEager {
+		written.ToolLoading = ""
 	}
 	return written, nil
 }
@@ -1016,6 +1049,7 @@ type FunctionGrant struct {
 	TimeoutSecs     *int64
 	Network         FunctionNetwork
 	HTTPCredentials []string
+	ToolLoading     string
 }
 
 type functionGrantJSON struct {
@@ -1026,12 +1060,31 @@ type functionGrantJSON struct {
 	TimeoutSecs     *int64          `json:"timeout_secs"`
 	Network         json.RawMessage `json:"network"`
 	HTTPCredentials []string        `json:"http_credentials"`
+	ToolLoading     string          `json:"tool_loading,omitempty"`
 }
 
 func (g FunctionGrant) MarshalJSON() ([]byte, error) {
-	source, err := json.Marshal(g.Source)
+	body, err := g.body()
 	if err != nil {
 		return nil, err
+	}
+	return json.Marshal(body)
+}
+
+// published is the grant as a publish sends it: without a tool loading of
+// `eager`.
+func (g FunctionGrant) published() (functionGrantJSON, error) {
+	body, err := g.body()
+	if body.ToolLoading == ToolLoadingEager {
+		body.ToolLoading = ""
+	}
+	return body, err
+}
+
+func (g FunctionGrant) body() (functionGrantJSON, error) {
+	source, err := json.Marshal(g.Source)
+	if err != nil {
+		return functionGrantJSON{}, err
 	}
 	var reach FunctionNetwork = NoNetwork{}
 	if g.Network != nil {
@@ -1039,9 +1092,9 @@ func (g FunctionGrant) MarshalJSON() ([]byte, error) {
 	}
 	network, err := json.Marshal(reach)
 	if err != nil {
-		return nil, err
+		return functionGrantJSON{}, err
 	}
-	return json.Marshal(functionGrantJSON{
+	return functionGrantJSON{
 		Name:            g.Name,
 		Source:          source,
 		DefaultPolicy:   g.DefaultPolicy,
@@ -1049,11 +1102,12 @@ func (g FunctionGrant) MarshalJSON() ([]byte, error) {
 		TimeoutSecs:     g.TimeoutSecs,
 		Network:         network,
 		HTTPCredentials: orEmpty(g.HTTPCredentials),
-	})
+		ToolLoading:     g.ToolLoading,
+	}, nil
 }
 
 func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
-	var raw functionGrantJSON
+	raw := functionGrantJSON{ToolLoading: ToolLoadingEager}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
@@ -1065,6 +1119,9 @@ func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return fmt.Errorf("function grant %q: %w", raw.Name, err)
 	}
+	if err := oneOf("tool loading", raw.ToolLoading, ToolLoadings...); err != nil {
+		return fmt.Errorf("function grant %q: %w", raw.Name, err)
+	}
 	*g = FunctionGrant{
 		Name:            raw.Name,
 		Source:          source,
@@ -1073,6 +1130,7 @@ func (g *FunctionGrant) UnmarshalJSON(data []byte) error {
 		TimeoutSecs:     raw.TimeoutSecs,
 		Network:         network,
 		HTTPCredentials: raw.HTTPCredentials,
+		ToolLoading:     raw.ToolLoading,
 	}
 	return nil
 }
